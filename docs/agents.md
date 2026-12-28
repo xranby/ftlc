@@ -26,9 +26,12 @@ code can also be the program's own (128 + n for signal n).
 
 ## What breaks generated code
 
-1. No prebuilt libraries: `-lz`, `-lssl` and prebuilt `.o` / `.a` / `.so` are errors. Compile the library's
-   sources with the program.
-2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, shared libraries, `-fsanitize=address`):
+1. A prebuilt `.o` or `.a` must be FTLC's own. `-lz`, `-lSDL2` and the like work: the library is looked for as
+   `libz.so` and loaded at run time, so an ordinary `extern` declaration of one of its functions links. It has
+   to be installed on the machine that runs the program, and nothing in it is inlined.
+   `error: -lfoo: FTLC links only what it compiles and found no 'libfoo.so'` means no such library is
+   installed: compile its sources with the program instead. See [shared libraries](shared-libraries.md).
+2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, `-fsanitize=address`):
    change the code, do not retry with flags. Named locales and POSIX `std::regex` grammars compile and throw at
    run time.
 3. An unknown `-f` option is an error: drop it.
