@@ -39,6 +39,26 @@ struct stat {
 #endif
 };
 int fstat(int fd, struct stat* st);
+// glibc's large-file names. On a 64-bit target 'struct stat' is already 64-bit wide, so 'struct stat64'
+// repeats its layout (as glibc's does) and the *64 calls forward to the plain ones.
+struct stat64 {
+#if defined(__x86_64__)
+  unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink; unsigned st_mode; unsigned st_uid;
+  unsigned st_gid; int __pad0; unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+#else
+  unsigned long st_dev; unsigned long st_ino; unsigned st_mode; unsigned st_nlink; unsigned st_uid;
+  unsigned st_gid; unsigned long st_rdev; unsigned long __pad1; long st_size; int st_blksize; int __pad2;
+  long st_blocks;
+#endif
+  union { struct timespec st_atim; long st_atime; };
+  union { struct timespec st_mtim; long st_mtime; };
+  union { struct timespec st_ctim; long st_ctime; };
+#if defined(__x86_64__)
+  long __unused[3];
+#else
+  unsigned __unused[2];
+#endif
+};
 int S_ISREG(unsigned m) { return (m & 0170000) == 0100000; }
 int S_ISDIR(unsigned m) { return (m & 0170000) == 0040000; }
 double difftime(long a, long b) { return (double)(a - b); }
