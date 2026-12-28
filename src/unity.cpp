@@ -123,6 +123,7 @@
 #include "os/dwarf.cpp"
 #include "os/macos/macho.cpp"
 #endif
+#include "driver/shared_lib.cpp"
 #include "driver/cache.cpp"
 #include "driver/include_report.cpp"
 #include "driver/facts.cpp"
