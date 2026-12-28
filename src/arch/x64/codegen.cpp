@@ -8650,13 +8650,6 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         }
         img.a.mov_r_i32(RAX, 158);
         img.a.syscall();
-    } else if (find_function(m, "__ftl_clone")) {
-        // Leaving %fs to the loader costs us the slots ftlc keeps above the thread pointer -- its TCB
-        // self-pointer, stack canary and park words -- which now land inside glibc's own thread state.
-        // Threads the imported library starts itself are fine; ftlc starting its own is not, until that
-        // state moves into a PT_TLS block below the thread pointer.
-        fatal("a program that imports from a shared library cannot start ftlc's own threads yet: the "
-              "dynamic loader owns the thread pointer");
     }
     constexpr StringView gate = "__ftl_cpu_gate";
     bool own_gate = false;

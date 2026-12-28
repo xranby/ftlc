@@ -3979,10 +3979,29 @@ int compile_main(Options& opt) {
                 lib_paths[l] = std::move(p);
                 break;
             }
+        // No archive of ftlc's own: the name may still be a shared library the system can load, whose
+        // symbols we bind through the PLT instead of compiling.
+        if (lib_paths[l].empty() && !runtime_library(name) && !opt.assembly) {
+            Vec<String> dirs = opt.lib_dirs;
+            const char* triple = arch_info.arch == Arch::A64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu";
+            for (const String& d : {"/usr/lib/" + String(triple), "/lib/" + String(triple), String("/usr/local/lib"),
+                                    String("/usr/lib64"), String("/usr/lib"), String("/lib")})
+                dirs.push_back(d);
+            for (const String& dir : dirs) {
+                String p = dir + "/" + (name.starts_with(':') ? name.substr(1) : "lib" + name + ".so");
+                if (!file_exists(p)) continue;
+                Ftl::SharedLib lib;
+                if (!Ftl::read_shared_library(p.c_str(), read_file(p.c_str()), lib)) continue;
+                lib_paths[l] = std::move(p);
+                if (none_of(Ftl::linked_shared_libs, [&](const Ftl::SharedLib& s) { return s.soname == lib.soname; }))
+                    Ftl::linked_shared_libs.push_back(std::move(lib));
+                break;
+            }
+        }
         if (lib_paths[l].empty() && !runtime_library(name))
             Ftl::fatal(
-                "-l%s: FTLC does not link prebuilt libraries (it builds a program and its dependencies from source): "
-                "add the library's sources to the command", name.c_str()
+                "-l%s: FTLC links only what it compiles and found no '%s' to load at run time: add the "
+                "library's sources to the command", name.c_str(), ("lib" + name + ".so").c_str()
             );
         libs_linked |= !lib_units[l].empty();
     }
