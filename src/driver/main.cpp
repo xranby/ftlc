@@ -4020,7 +4020,8 @@ extern "C" __attribute__((target("arch=x86-64"), noinline)) void __ftl_cpu_gate(
 #undef FTL_CPUID
 #undef FTL_GATE_HEAD
 #endif
-#if defined(__FTLC__) && defined(__aarch64__) && defined(__linux__)
+// A build that leaves the LSE instructions out runs on ARMv8.0, so it must not demand them here.
+#if defined(__FTLC__) && defined(__aarch64__) && defined(__linux__) && !defined(FTL_A64_NO_LSE)
 #define FTL_GATE_MSG                                                                                                  \
     "ftlc: this build needs an arm64 CPU with LSE atomics (ARMv8.1: Cortex-A55, A76, Neoverse N1, Graviton2, "      \
     "Raspberry Pi 5, or newer); missing: LSE\n"
@@ -4064,7 +4065,7 @@ int main(int argc, char** argv) {
 #if defined(__FTLC__)
 #if defined(__x86_64__) && defined(__linux__)
     if (argc < 0) __ftl_cpu_gate();
-#elif defined(__aarch64__) && defined(__linux__)
+#elif defined(__aarch64__) && defined(__linux__) && !defined(FTL_A64_NO_LSE)
     if (argc < 0) __ftl_cpu_gate(reinterpret_cast<const long*>(argv));
 #endif
     __ftl_chunks_all = 16;

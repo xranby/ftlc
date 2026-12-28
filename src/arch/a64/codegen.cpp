@@ -874,6 +874,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
     void data_addr(u32 r, i32 index, bool is_string) { mov_addr(a_, out_.data, r, index, is_string, false); }
+    // The old value lands in X0; `compute` leaves what to store in `src`. Every ARMv8 has these.
+    template <class F> void ll_sc_loop(u32 size, u32 src, F compute) {
+        usize loop = a_.pos();
+        a_.ins(ldaxr(size, X0, 1));
+        compute();
+        a_.ins(stlxr(size, T1, src, 1));
+        a_.ins(cbnz(0, T1, i64(loop) - i64(a_.pos())));
+        a_.ins(dmb_ish());
+    }
     void thread_ptr(u32 r, u32 t) {
         auto slot = find(mod_.globals, "__ftl_tls_slot", &Global::name);
         if (slot == mod_.globals.end())
@@ -1670,15 +1679,49 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::ReturnAddr: a_.ins(ldst_uimm(3, 1, false, X0, FP, 8)); break;
             case AsmOp::AtomicLoad: a_.ins(plain ? ldst_uimm(size, 1, false, X0, 1, 0) : ldar(size, X0, 1)); break;
             case AsmOp::AtomicStore: a_.ins(plain ? ldst_uimm(size, 0, false, 2, 1, 0) : stlr(size, 2, 1)); break;
-            case AsmOp::AtomicXchg: a_.ins(swpal(size, 2, X0, 1)); break;
-            case AsmOp::AtomicXadd: a_.ins(ldopal(LdOp::Add, size, 2, X0, 1)); break;
-            case AsmOp::AtomicCas: a_.ins(casal(size, X0, 2, 1)); break;
-            case AsmOp::AtomicAnd:
-                a_.ins(mvn(1, T0, 2));
-                a_.ins(ldopal(LdOp::Clr, size, T0, X0, 1));
+            // SWP, LDADD, CAS and the rest are LSE, which ARMv8.0 parts do not have -- a Cortex-A53 or
+            // A72, so a Raspberry Pi 3 or 4. FTL_A64_NO_LSE builds the load-exclusive/store-exclusive
+            // loop every ARMv8 can run instead, the way AtomicNand below always has.
+            case AsmOp::AtomicXchg:
+                if constexpr (a64_lse) a_.ins(swpal(size, 2, X0, 1));
+                else ll_sc_loop(size, 2, [] {});
                 break;
-            case AsmOp::AtomicOr: a_.ins(ldopal(LdOp::Set, size, 2, X0, 1)); break;
-            case AsmOp::AtomicXor: a_.ins(ldopal(LdOp::Eor, size, 2, X0, 1)); break;
+            case AsmOp::AtomicXadd:
+                if constexpr (a64_lse) a_.ins(ldopal(LdOp::Add, size, 2, X0, 1));
+                else ll_sc_loop(size, T0, [&] { a_.ins(add_reg(1, T0, X0, 2)); });
+                break;
+            case AsmOp::AtomicCas:
+                if constexpr (a64_lse) {
+                    a_.ins(casal(size, X0, 2, 1));
+                } else {
+                    usize loop = a_.pos();
+                    a_.ins(ldaxr(size, T0, 1));
+                    a_.ins(cmp_reg(1, T0, X0));
+                    usize out = a_.pos();
+                    a_.ins(b_cond(NE, 0));
+                    a_.ins(stlxr(size, T1, 2, 1));
+                    a_.ins(cbnz(0, T1, i64(loop) - i64(a_.pos())));
+                    a_.set(out, b_cond(NE, i64(a_.pos()) - i64(out)));
+                    a_.ins(mov_reg(1, X0, T0));
+                    a_.ins(dmb_ish());
+                }
+                break;
+            case AsmOp::AtomicAnd:
+                if constexpr (a64_lse) {
+                    a_.ins(mvn(1, T0, 2));
+                    a_.ins(ldopal(LdOp::Clr, size, T0, X0, 1));
+                } else {
+                    ll_sc_loop(size, T0, [&] { a_.ins(logic_reg(Logic::And, 1, T0, X0, 2)); });
+                }
+                break;
+            case AsmOp::AtomicOr:
+                if constexpr (a64_lse) a_.ins(ldopal(LdOp::Set, size, 2, X0, 1));
+                else ll_sc_loop(size, T0, [&] { a_.ins(logic_reg(Logic::Orr, 1, T0, X0, 2)); });
+                break;
+            case AsmOp::AtomicXor:
+                if constexpr (a64_lse) a_.ins(ldopal(LdOp::Eor, size, 2, X0, 1));
+                else ll_sc_loop(size, T0, [&] { a_.ins(logic_reg(Logic::Eor, 1, T0, X0, 2)); });
+                break;
             case AsmOp::AtomicNand: {
                 usize loop = a_.pos();
                 a_.ins(ldaxr(size, X0, 1));
@@ -1690,6 +1733,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 break;
             }
             case AsmOp::AtomicCas16:
+                if constexpr (!a64_lse)
+                    fatal("a64: a 16-byte atomic compare-exchange needs the LSE instructions this build "
+                          "leaves out (in {})", codegen_fn);
                 a_.ins(ldstp(true, false, 2, 4, 5, 2, 0));
                 a_.ins(ldstp(true, false, 2, 6, 7, 3, 0));
                 a_.ins(mov_reg(1, T0, 4));

@@ -91,6 +91,14 @@ inline bool target_host_function(StringView name) {
 }
 #endif
 
+// ARMv8.1's LSE atomics (CAS, SWP, LDADD). ARMv8.0 parts -- Cortex-A53 and A72, so a Raspberry Pi 3
+// or 4 -- lack them, and a build for those defines FTL_A64_NO_LSE to get load/store-exclusive loops.
+#if defined(FTL_A64_NO_LSE)
+inline constexpr bool a64_lse = false;
+#else
+inline constexpr bool a64_lse = true;
+#endif
+
 inline bool plain_char_signed = arch_info.char_signed;
 inline constexpr LongDouble target_long_double = arch_info.long_double;
 inline constexpr bool target_is_x64 = arch_info.arch == Arch::X64;
