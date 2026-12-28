@@ -8651,17 +8651,29 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         img.a.rip_rel = false;
         img.add_abs({u32(img.a.last_abs_disp), g, 0, false, false, false, false, false, true});
     };
-    img.a.mov_r_i32(RDI, 0x1002);
-    if (img.link.pie) {
-        address(RSI, img.link.tcb);
-        img.a.mov_mr(Mem{RSI, NoReg, 1, 0}, RSI, 8);
-    } else {
-        img.a.byte(0xBE);
-        img.add_abs({u32(img.a.pos()), img.link.tcb, 0, false});
-        img.a.u32le(0);
+    // A program that imports from a shared library is started by the dynamic loader, which has already
+    // set %fs to a thread pointer of its own, with the static TLS block below it -- the same place
+    // ftlc puts its TCB. Claiming %fs here would tear glibc's thread state out from under it.
+    if (m.host_imports.empty()) {
+        img.a.mov_r_i32(RDI, 0x1002);
+        if (img.link.pie) {
+            address(RSI, img.link.tcb);
+            img.a.mov_mr(Mem{RSI, NoReg, 1, 0}, RSI, 8);
+        } else {
+            img.a.byte(0xBE);
+            img.add_abs({u32(img.a.pos()), img.link.tcb, 0, false});
+            img.a.u32le(0);
+        }
+        img.a.mov_r_i32(RAX, 158);
+        img.a.syscall();
+    } else if (find_function(m, "__ftl_clone")) {
+        // Leaving %fs to the loader costs us the slots ftlc keeps above the thread pointer -- its TCB
+        // self-pointer, stack canary and park words -- which now land inside glibc's own thread state.
+        // Threads the imported library starts itself are fine; ftlc starting its own is not, until that
+        // state moves into a PT_TLS block below the thread pointer.
+        fatal("a program that imports from a shared library cannot start ftlc's own threads yet: the "
+              "dynamic loader owns the thread pointer");
     }
-    img.a.mov_r_i32(RAX, 158);
-    img.a.syscall();
     constexpr StringView gate = "__ftl_cpu_gate";
     bool own_gate = false;
     for (Function* f : m.funcs)
