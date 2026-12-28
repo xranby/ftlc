@@ -15,7 +15,7 @@ ones.
 ## Output
 
 ```sh
-ftlc -o app main.c util.c   # a static executable (default name: a.out)
+ftlc -o app main.c util.c   # an executable (default name: a.out), static unless it loads a library
 ftlc -pie -o app main.c     # Linux: a static PIE, loaded at a random address
 ftlc -fdlopen -o app main.c # Linux: a program that can open shared libraries (experimental)
 ftlc -c util.c              # an object, for a later ftlc link only
@@ -24,8 +24,11 @@ ftlc -E main.c              # preprocess only
 ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
-`-lm`, `-lpthread`, `-ldl`, `-lstdc++` need nothing; any other library: add its sources. `-ldl` alone does not
-make `dlopen` work on Linux: that takes `-fdlopen` ([shared-libraries.md](shared-libraries.md)).
+`-lm`, `-lpthread`, `-ldl`, `-lstdc++` need nothing: FTLC has them built in, and such a `-l` is ignored. Any other
+`-lname` is looked for as `libname.so` in the `-L` directories and then the system's, and a call the command
+line leaves undefined is bound to it, to be loaded at run time: see [shared libraries](shared-libraries.md).
+To compile a library instead of loading it, put its sources on the command line.
+A program that only wants `dlopen` takes `-fdlopen` instead: `-ldl` alone does not make it work.
 
 An object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
 treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
