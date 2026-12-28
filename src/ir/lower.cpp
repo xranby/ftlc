@@ -462,10 +462,8 @@ class Lowerer {
             user = sh.node[nd].f;
             reach(*sh.node[nd].refs);
         }
-#if !defined(FTL_OS_LINUX)
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
-#endif
         if (prog.large_strings) [[unlikely]]
             for (usize k = 0; k < mod.strings.size(); ++k)
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
