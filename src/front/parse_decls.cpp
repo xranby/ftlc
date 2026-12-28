@@ -6127,11 +6127,18 @@ void Parser::top_level() {
     }
     decl_types_lazy_ = cxx() && is(Tok::KwTypedef) && !in_runtime();
     usize spec_from = pos_;
-    DeclSpec ds = decl_spec();
+    DeclSpec ds;
+    {
+        // An out-of-class member definition is in its class's scope, so hold access errors from the
+        // decl-specifier-seq until the declarator-id tells us which class (if any) that is.
+        Override hold(defer_access_, cxx() && !in_runtime() && !sfinae_ && depth() == 0 && class_body_depth_ == 0);
+        ds = decl_spec();
+    }
     decl_types_lazy_ = false;
     if (cxx() && ds.is_auto) {
         usize at = pos_ + (is(Tok::Amp) || is(Tok::AmpAmp) ? 1 : 0);
         if (const Vec<u32>* sb = static_binding(at)) {
+            flush_held_access();
             Vec<u32> names = *sb;
             SrcLoc loc = toks_[at].loc();
             pos_ = spec_from;
@@ -6147,7 +6154,11 @@ void Parser::top_level() {
         }
     }
     u32 anon_u = anon_union_name(ds);
-    if (!anon_u && accept(Tok::Semi)) return;
+    if (!anon_u && is(Tok::Semi)) {
+        flush_held_access();
+        next();
+        return;
+    }
     for (;;) {
         u32 name;
         Vec<Var*> params;
@@ -6156,6 +6167,10 @@ void Parser::top_level() {
         cur_ns_ = ns_restore.ns, decl_ns_ = -1;
         c_decl_const_ = !cxx() && c_declares_const(pos_, ds.is_const);
         Type* ty = declarator(ds, &name, &params, cxx() && !ds.is_typedef);
+        if (!held_access_.empty()) [[unlikely]] {
+            Override in_cls(cur_class_, qual_class_ ? qual_class_ : cur_class_);
+            flush_held_access();
+        }
         if (anon_u) name = anon_decl_name_ = anon_u, anon_u = 0;
         u8 gcv = decl_cv_;
         if (cxx() && ds.is_constexpr && !ds.is_constinit && !ds.is_auto
