@@ -483,10 +483,8 @@ class Lowerer {
             user = sh.node[nd].f;
             reach(*sh.node[nd].refs);
         }
-#if !defined(FTL_OS_LINUX)
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
-#endif
         for (auto [address, f] : prog.callbacks)
             if (address->lower_node && f->lower_node)
                 mod.callbacks.push_back({LowerShared::node_of(address).irf, LowerShared::node_of(f).irf});
