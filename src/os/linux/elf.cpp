@@ -20,7 +20,8 @@ constexpr u16 elf_phnum_imports = 8;
 // A call to a function declared with import_module/import_name goes through a PLT entry, whose indirect
 // jump reads an address the dynamic loader writes into .got.plt. DT_FLAGS asks for that to happen before
 // the program runs, so the PLT needs no lazy-resolution stub and no PLT0.
-constexpr StringView elf_interpreter = "/lib64/ld-linux-x86-64.so.2";
+constexpr StringView elf_interpreter =
+    arch_info.arch == Arch::A64 ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
 constexpr usize plt_entry_size = 16, got_entry_size = 8, dynsym_entry_size = 24;
 
 struct Imports {
@@ -122,17 +123,32 @@ void build_import_relocs(Imports& im, u64 got_at) {
     }
 }
 
-// Each entry jumps through its own GOT slot: ff 25 <rip-relative disp32>, padded out with nops.
+// Each entry jumps through its own GOT slot, with no lazy-resolution stub to fall back on: the loader
+// has filled the slot before the program runs.
 Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
-    Vec<u8> plt(im.plt_size(), 0x90);
+    Vec<u8> plt(im.plt_size(), arch_info.arch == Arch::A64 ? 0 : 0x90);
     for (usize k = 0; k < im.list.size(); ++k) {
         usize at = k * plt_entry_size;
         u64 entry = plt_at + at, slot = got_at + k * got_entry_size;
-        i64 disp = i64(slot) - i64(entry + 6);
-        if (disp != i32(disp)) fatal("the global offset table is too far from the procedure linkage table");
-        plt[at] = 0xff, plt[at + 1] = 0x25;
-        u32 d = u32(i32(disp));
-        std::memcpy(&plt[at + 2], &d, 4);
+        if constexpr (arch_info.arch == Arch::A64) {
+            //   adrp x16, page(slot) ; ldr x17, [x16, lo12(slot)] ; br x17 ; nop
+            i64 pages = i64(slot & ~u64{0xfff}) - i64(entry & ~u64{0xfff});
+            if (pages >> 12 != i64(i32(pages >> 12)) || (pages >> 12) >> 20 != (pages >> 12) >> 31)
+                fatal("the global offset table is too far from the procedure linkage table");
+            u32 imm = u32(pages >> 12) & 0x1fffff;
+            u32 ins[4] = {0x90000000u | ((imm & 3) << 29) | ((imm >> 2) << 5) | 16,
+                          0xf9400000u | (u32((slot & 0xfff) / 8) << 10) | (16 << 5) | 17,
+                          0xd61f0000u | (17 << 5),
+                          0xd503201fu};
+            std::memcpy(&plt[at], ins, sizeof ins);
+        } else {
+            //   jmp *disp(%rip)
+            i64 disp = i64(slot) - i64(entry + 6);
+            if (disp != i32(disp)) fatal("the global offset table is too far from the procedure linkage table");
+            plt[at] = 0xff, plt[at + 1] = 0x25;
+            u32 d = u32(i32(disp));
+            std::memcpy(&plt[at + 2], &d, 4);
+        }
     }
     return plt;
 }
@@ -379,8 +395,6 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     const StartFixups need = start_fixups(img, m);
     Imports im;
     if (!target_os_windows) im = collect_imports(img, m);
-    if (!im.empty() && arch_info.arch != Arch::X64)
-        fatal("importing from a shared library is implemented for x86-64 only");
     if (!im.empty() && img.pie)
         fatal("a program that imports from a shared library cannot be linked with -pie yet: link with -no-pie");
     const u16 headers = im.empty() ? u16(4 + img.pie + need.relocates() + 2 * need.relro) : elf_phnum_imports;
@@ -584,6 +598,12 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     for (const Reloc& r : img.relocs) {
         switch (r.kind) {
             case RelocKind::A64Call26: {
+                if (auto it = im.index.find(r.func); it != im.index.end()) {
+                    i64 off = i64(plt_off - text_off + it->second * plt_entry_size) - i64(r.at);
+                    if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
+                    patch_or(r.at, u32(off >> 2) & 0x3FFFFFF);
+                    break;
+                }
                 if (r.func->text_pos < 0 && r.func->undefined) break;
                 if (r.func->text_pos < 0) fatal("internal: call to unemitted function '{}'", r.func->name);
                 i64 off = r.func->text_pos - i64(r.at);
@@ -594,15 +614,22 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             case RelocKind::A64MovAbs32:
             case RelocKind::A64MovTpOff32: {
                 u64 addr = (r.is_string ? str_addr[r.index] : glob_addr[r.index]) + u64(r.addend);
-                if (r.kind == RelocKind::A64MovTpOff32 && i64(addr - tcb_addr) != i32(addr - tcb_addr))
+                // Where the thread pointer sits relative to the block differs by ABI. ftlc's own start
+                // code puts it at the end, as x86-64 does; the arm64 loader puts it below, with the block
+                // at a rounded-up TCB size above it, so an importing program counts up instead.
+                u64 tp_off = im.empty() ? addr - tcb_addr : addr - tcb_addr + tls_size + tls_align;
+                if (r.kind == RelocKind::A64MovTpOff32 && i64(tp_off) != i32(tp_off))
                     fatal("thread-local data too large for 32-bit addressing");
-                u32 v = r.kind == RelocKind::A64MovTpOff32 ? u32(addr - tcb_addr) : u32(addr);
+                u32 v = r.kind == RelocKind::A64MovTpOff32 ? u32(tp_off) : u32(addr);
                 if (r.kind == RelocKind::A64MovAbs32 && addr > 0xffffffff) fatal("data segment too large for absolute addressing");
                 patch_or(r.at, (v & 0xFFFF) << 5);
                 patch_or(r.at + 4, (v >> 16) << 5);
                 break;
             }
             case RelocKind::A64TpSub12: {
+                // Counts down from the thread pointer, which is only right for the layout ftlc sets up itself.
+                // Only a program that starts ftlc's threads keeps thread-locals, and importing rules that out.
+                if (!im.empty()) fatal("internal: a thread-local below the loader's thread pointer");
                 u64 below = tcb_addr - glob_addr[r.index];
                 u32 w, before;
                 std::memcpy(&w, img.code + r.at, 4);
