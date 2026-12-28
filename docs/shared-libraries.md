@@ -1,4 +1,100 @@
-# Shared libraries (experimental)
+# Shared libraries
+
+FTLC compiles a program and its dependencies from source, together, which is where its speed and its
+whole-program optimization come from. A shared library is the exception: its code is already built, so FTLC
+loads it instead of compiling it, and the system's loader binds the calls at startup.
+
+Reach for it when a library's sources are not an option — a system library like SDL2, or a driver interface
+like `libGLESv2` that *is* the system. When sources are an option, prefer them: nothing in a loaded library is
+inlined, `-flto` does not reach across the call, and startup gets slower (see [cost](#cost) below).
+
+## Naming one
+
+Either name the library on the command line and let a call that nothing else defines bind to it:
+
+```sh
+ftlc -o app app.c -lSDL2 -lGLESv2
+```
+
+```c
+extern const char* SDL_GetPlatform(void);   // an ordinary declaration is enough
+```
+
+Or say so on the declaration, which needs no `-l` and names the library as the loader will see it:
+
+```c
+__attribute__((import_module("libSDL2-2.0.so.0"), import_name("SDL_Init")))
+int SDL_Init(unsigned flags);
+```
+
+`[[clang::import_module("...")]]` spells the same thing. In C++ the declaration needs `extern "C"`, as it
+would with any other compiler. The attributes are the only way to bind a name that differs from the one in
+the source, and the same two work for a macOS dylib and a Windows DLL.
+
+`-lm`, `-lpthread`, `-lstdc++`, `-latomic` and the rest of FTLC's own library are ignored rather than loaded:
+FTLC has them built in. Any other `-lname` is looked for as `libname.so`, in the `-L` directories first and
+then `/usr/lib/<triple>`, `/lib/<triple>`, `/usr/local/lib`, `/usr/lib64`, `/usr/lib` and `/lib`. Not finding
+one is an error that says so, and compiling the library's sources is the answer to it.
+
+Only a call left undefined is bound this way, so a definition in the program always wins over the library's,
+and FTLC does not say that it did.
+
+## What changes in the output
+
+An executable that imports nothing is static, as before, laid out byte for byte the same. One that imports is
+dynamic: an interpreter, a `DT_NEEDED` per library, and a procedure linkage table whose entries the loader
+fills before `main`, since FTLC asks for `BIND_NOW` rather than lazy binding.
+
+```sh
+$ readelf -dW app | grep NEEDED
+ 0x0000000000000001 (NEEDED)  Shared library: [libSDL2-2.0.so.0]
+ 0x0000000000000001 (NEEDED)  Shared library: [libGLESv2.so.2]
+```
+
+The library has to be installed where the loader finds it, on the machine that runs the program — the
+executable is no longer self-contained.
+
+## Limits
+
+- **x86-64 Linux only.** Importing on arm64 Linux is an error for now. macOS dylibs and Windows DLLs have
+  always worked through the same attributes.
+- **A thread FTLC starts cannot call an imported function.** It gets a thread control block of FTLC's own
+  rather than one of the system C library's, and an imported function that reaches for thread state finds the
+  wrong thing. Calls from the main thread are fine, and so are threads the library starts itself. This is not
+  something FTLC can see at compile time, so it is not diagnosed.
+- **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
+  the import binds to whichever version the library marks default. That is what a caller usually wants and is
+  wrong for one that wants an older version of a symbol.
+- **`export_name` does nothing on Linux.** A Linux executable exports no dynamic symbols, so a library cannot
+  call back into it by name. Pass a function pointer instead. The attribute works on macOS, Windows and WASI.
+- **FTLC's own `dlopen` returns null.** A dynamic executable can import the host's and use that:
+
+  ```c
+  __attribute__((import_module("libc.so.6"), import_name("dlopen"))) void* host_dlopen(const char*, int);
+  ```
+
+## Cost
+
+Loading is what dynamic linking charges for, and it is not small. Startup of a program that does nothing,
+measured over 200 runs:
+
+| what it loads | startup | objects | syscalls |
+| --- | --- | --- | --- |
+| nothing — static, no interpreter | 0.5 ms | 0 | 2 |
+| `libc.so.6` | 1.5 ms | 2 | 29 |
+| `libSDL2` and its dependencies | 6.0 ms | 43 | 418 |
+
+Most of that is opening and mapping the dependency chain and running its initializers, not resolving symbols,
+so it grows with the number of libraries rather than the number of calls. Importing from one library you need
+is cheap; pulling in a chain of 40 is not.
+
+If the library is only sometimes needed, importing the host's `dlopen` and loading it on demand moves the cost
+to the first use and skips it entirely on the runs that never get there. If it is always needed, that buys
+nothing — the same work happens either way.
+
+## Opening one at run time with -fdlopen
+
+This is another way to start than the one above, for a program that names no library when it is linked. It is experimental.
 
 A program can open a shared library with `dlopen` and call its functions: a graphics driver, BLAS, a plugin, a library
 that exists only as a binary. `<dlfcn.h>` has `dlopen`, `dlsym`, `dlclose`, `dlerror` and `dladdr` on every target.
@@ -19,7 +115,7 @@ Without `-fdlopen` a Linux program stays static, `dlopen` returns null and `dler
 nothing. Give the flag when compiling or when linking; `-fno-dlopen` at the link turns it off. With it, `-pie` and
 `-static` have no effect (the compiler warns): the program is a dynamic executable at a fixed address.
 
-## What a call can pass
+### What a call can pass
 
 Numbers and pointers: up to 8 floating-point arguments and up to 15 others on Linux and macOS, any number on Windows.
 `printf`-style functions (`curl_easy_setopt`) work too; on macOS they take up to 7 arguments after the fixed ones. On
@@ -28,7 +124,7 @@ macOS, arguments after the eighth integer must each fall on an 8-byte boundary, 
 A call to a loaded function that takes or returns a struct or union by value (`div`, `ldiv`), `__int128`,
 `long double` (except on macOS) or a reference result ends the program with a message.
 
-## Callbacks
+### Callbacks
 
 A library can call the program's functions, also from threads of its own. A function pointer of FTLC's holds a small
 number, not an address; an argument whose type is a function pointer is converted on its way to the library:
@@ -57,7 +153,7 @@ If the library hands the pointer back, it is an address: it can be called, but d
 function. `thread_local` objects work in it, also on a thread that the library made: their destructors run when it
 ends.
 
-## Two C libraries in one process
+### Two C libraries in one process
 
 The library sees the system's C library, the program FTLC's. Each keeps its own state:
 
@@ -76,7 +172,7 @@ The library sees the system's C library, the program FTLC's. Each keeps its own 
   library's `getenv`, nor by a process that the library starts.
 - Library destructors and `atexit` handlers run at exit.
 
-## Linux
+### Linux
 
 - `LD_LIBRARY_PATH`, `LD_PRELOAD` and the other loader variables act as for any glibc program: a preloaded library
   can replace the functions the program reaches through glibc, `dlopen` and `exit` included.
@@ -88,7 +184,7 @@ The library sees the system's C library, the program FTLC's. Each keeps its own 
 - `-fprofile-generate` writes no profile from a `-fdlopen` program.
 - glibc only: on musl systems the program does not start.
 
-## Windows
+### Windows
 
 - Names are DLL names (`"zlib1.dll"`, `"user32.dll"`), not `libfoo.so`.
 - A name without a slash or backslash is looked for in the program's directory, System32 and the directories added
@@ -100,10 +196,9 @@ The library sees the system's C library, the program FTLC's. Each keeps its own 
   results as `int` (or `int32_t`) on the FTLC side.
 - Windows 7 or later (Windows 7 with update KB2533623, for the search order above).
 
-## Limits
+### Limits
 
 - C functions only: no C++ classes, and no exception crosses the border.
 - Libraries that expect symbols from the program (`-rdynamic`: a Lua C module in a program with Lua built in) do not
   load.
-- FTLC does not link shared libraries: `-lfoo` and `libfoo.so` on the command line still need the library's source,
-  and FTLC writes no shared libraries (`-shared`).
+- On macOS and Windows FTLC does not link shared libraries by `-lfoo`, and it writes none (`-shared`).

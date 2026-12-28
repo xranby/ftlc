@@ -7,10 +7,13 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Building
 
-- The output is one executable: static on Linux; on macOS and Windows it links only the system's own libraries.
-  No shared libraries at link time; `dlopen` works on macOS and Windows, and on Linux with `-fdlopen`
-  ([shared-libraries.md](shared-libraries.md), experimental).
-- FTLC links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's sources on the command line.
+- The output is one executable. It is static unless the program calls into a shared library, which it does when
+  a `-l` names one or a declaration carries `import_module` (see [shared libraries](shared-libraries.md)); then
+  it is dynamic, with an interpreter, and the system loads that library at startup. FTLC never builds one.
+- FTLC compiles no prebuilt code: a `.o` or `.a` must be its own, and the body of a function in a `.so` is run,
+  not compiled, so nothing in one is inlined and `-flto` does not reach across the call.
+- `dlopen` works on macOS and Windows, and on Linux in a program that loads a library or is built with `-fdlopen`
+  ([shared-libraries.md](shared-libraries.md#opening-one-at-run-time-with--fdlopen), experimental). In any other it returns null.
 - All source files of one command are compiled together; each header is read once.
 - A system header FTLC does not provide (`<sys/...>`, `<linux/...>` ...) is read as empty when included, and
   `__has_include` gives 0 for it; on Linux, `__has_include` gives 1 for the kernel and glibc headers the library
