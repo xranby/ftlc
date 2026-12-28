@@ -1527,3 +1527,13 @@ struct dirent* readdir(DIR* d) {
   d->entry.d_name[255] = 0;
   return &d->entry;
 }
+#if defined(__linux__)
+int mount(const char* source, const char* target, const char* fs_type, unsigned long flags, const void* data) {
+  return (int)__ftl_sysret(
+      __builtin_syscall(__FTL_NR_mount, (long)source, (long)target, (long)fs_type, (long)flags, (long)data));
+}
+int umount2(const char* target, int flags) {
+  return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_umount2, (long)target, flags));
+}
+int umount(const char* target) { return umount2(target, 0); }
+#endif

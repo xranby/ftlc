@@ -313,7 +313,7 @@ static bool known_system_header(StringView name) {
         "netinet/tcp.h",
         "mqueue.h", "error.h", "resolv.h", "stdio_ext.h", "syscall.h", "sys/inotify.h", "sys/cdefs.h", "sys/mount.h",
         "sys/shm.h", "sys/ipc.h", "sys/msg.h", "sys/sem.h", "linux/futex.h", "linux/random.h", "linux/sockios.h",
-        "linux/unistd.h", "bits/libc-header-start.h", "linux/perf_event.h", "asm/unistd.h", "sys/personality.h",
+        "linux/unistd.h", "linux/loop.h", "bits/libc-header-start.h", "linux/perf_event.h", "asm/unistd.h", "sys/personality.h",
         "aio.h", "cpio.h", "fmtmsg.h", "monetary.h", "ndbm.h", "tar.h", "ulimit.h", "utmpx.h", "mm_malloc.h",
         "ammintrin.h", "rtmintrin.h", "xsaveintrin.h", "rdseedintrin.h", "prfchwintrin.h", "avxvnniintrin.h",
         "avx512fp16intrin.h", "clflushoptintrin.h", "shadow.h", "crypt.h", "printf.h", "obstack.h", "argp.h",
@@ -1310,6 +1310,11 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
            "htole32(x) ((unsigned int)(x))\nle32toh(x) ((unsigned int)(x))\nhtobe64(x) __builtin_bswap64(x)\n"
            "be64toh(x) __builtin_bswap64(x)\nhtole64(x) ((unsigned long)(x))\nle64toh(x) ((unsigned long)(x))\n");
     if (included("link.h")) fn("ElfW(t) Elf64_##t\n");
+    if (included("linux/loop.h"))
+        text("LOOP_SET_FD 0x4C00\nLOOP_CLR_FD 0x4C01\nLOOP_SET_STATUS 0x4C02\nLOOP_GET_STATUS 0x4C03\n"
+             "LOOP_SET_STATUS64 0x4C04\nLOOP_GET_STATUS64 0x4C05\nLOOP_CHANGE_FD 0x4C06\nLOOP_SET_CAPACITY 0x4C07\n"
+             "LOOP_SET_DIRECT_IO 0x4C08\nLOOP_SET_BLOCK_SIZE 0x4C09\nLOOP_CONFIGURE 0x4C0A\nLOOP_CTL_ADD 0x4C80\n"
+             "LOOP_CTL_REMOVE 0x4C81\nLOOP_CTL_GET_FREE 0x4C82\nLO_NAME_SIZE 64\nLO_KEY_SIZE 32\n");
     if (included("unistd.h")) {
         intm("_POSIX_TIMERS", 200809);
         text("_POSIX_VERSION 200809L\n_POSIX_THREADS 200809L\n_POSIX_MONOTONIC_CLOCK 0\n_XOPEN_VERSION 700\n");
