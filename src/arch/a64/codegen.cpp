@@ -4553,10 +4553,16 @@ void Executable::begin(IR::Module& m) {
     }
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
-    } else {
+    } else if (m.host_imports.empty()) {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
         if (opts_.pie) a.ins(ldst_uimm(3, 0, false, T0, T0, 0));
         a.ins(msr_tpidr(T0));
+    } else if (find_function(m, "__ftl_clone")) {
+        // The loader has set the thread pointer, and arm64 puts the TLS block above it rather than below,
+        // so an importing program's thread-local offsets count upwards. A thread ftlc starts gets a block
+        // laid out the other way round, and those offsets would read past its control block.
+        fatal("a program that imports from a shared library cannot start ftlc's own threads on arm64: the "
+              "thread-local layout the loader gives the main thread is not the one ftlc gives its threads");
     }
     a.ins(movz(1, FP, 0));
     a.ins(movz(1, LR, 0));
