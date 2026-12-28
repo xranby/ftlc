@@ -10,6 +10,7 @@
 - A concept is no longer hidden by a same-name class template in an enclosing namespace.
 - `struct stat64` and glibc's large-file and `*at` names on Linux: `lseek64`, `openat64`, `fstatat64`,
   `sendfile`, `mkdirat`, `renameat`, `umount2` and the rest, plus `<linux/loop.h>` and `TIMER_ABSTIME`.
+
 ## 0.5.1 (2026-12-28)
 
 - Various bug fixes and performance improvements.
