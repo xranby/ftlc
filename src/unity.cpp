@@ -65,9 +65,7 @@
 #include "front/lifetime.cpp"
 #include "ir/print.cpp"
 #include "ir/cfg.cpp"
-#if !defined(FTL_OS_LINUX)
 #include "ir/host_names.cpp"
-#endif
 #include "ir/lower.cpp"
 #include "ir/alias.cpp"
 #include "ir/mem2reg.cpp"

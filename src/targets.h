@@ -157,7 +157,7 @@ inline constexpr bool target_has_sockets = target_os_unix;
 inline constexpr bool target_has_ipc = target_os_unix;
 inline constexpr bool target_has_dup = target_os_unix;
 inline constexpr bool target_has_users = target_os_unix;
-inline constexpr bool target_has_host_names = !target_os_linux;
+inline constexpr bool target_has_host_names = true;
 
 struct TargetOps {
     bool mulh = target_has_mulh;
