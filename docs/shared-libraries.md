@@ -56,12 +56,15 @@ executable is no longer self-contained.
 
 ## Limits
 
-- **x86-64 Linux only.** Importing on arm64 Linux is an error for now. macOS dylibs and Windows DLLs have
-  always worked through the same attributes.
-- **A thread FTLC starts cannot call an imported function.** It gets a thread control block of FTLC's own
-  rather than one of the system C library's, and an imported function that reaches for thread state finds the
-  wrong thing. Calls from the main thread are fine, and so are threads the library starts itself. This is not
-  something FTLC can see at compile time, so it is not diagnosed.
+- **arm64 Linux is written but not yet run.** The executable it produces is correct to read -- interpreter,
+  `DT_NEEDED`, and a procedure linkage table of `adrp`/`ldr`/`br` -- but no arm64 machine has executed one.
+  x86-64 Linux is tested. macOS dylibs and Windows DLLs have always worked through the same attributes.
+- **Threads FTLC starts itself and imports do not go together.** On x86-64 such a thread gets a thread
+  control block of FTLC's own rather than the system C library's, so an imported function called *on* that
+  thread finds the wrong thread state; calls from the main thread are fine, as are threads the library starts
+  itself, and since FTLC cannot tell at compile time which thread a call will run on, this is not diagnosed.
+  On arm64 the two layouts disagree about which side of the thread pointer the block sits on, which FTLC
+  cannot paper over, so a program that imports and starts its own threads is an error there.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.
