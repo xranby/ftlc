@@ -4871,8 +4871,11 @@ int compile_main(Options& opt) {
                     read_objects(p.c_str(), lib_units[l], runtime_library(name) || cuda_library(name),
                                  opt.whole_lib(l));
 #else
-                if (!contains(lib_paths.begin(), lib_paths.begin() + l, p))
-                    read_objects(p.c_str(), lib_units[l], runtime_library(name));
+                bool read = !contains(lib_paths.begin(), lib_paths.begin() + l, p);
+                // Read it tolerantly: an archive of someone else's objects is no use to us, and a shared
+                // library of the same name further along the path may well be.
+                if (read) read_objects(p.c_str(), lib_units[l], true);
+                if (read && lib_units[l].empty() && !runtime_library(name)) continue;
 #endif
                 lib_paths[l] = std::move(p);
                 break;
