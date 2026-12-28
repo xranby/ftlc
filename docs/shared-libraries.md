@@ -32,9 +32,12 @@ would with any other compiler. The attributes are the only way to bind a name th
 the source, and the same two work for a macOS dylib and a Windows DLL.
 
 `-lm`, `-lpthread`, `-lstdc++`, `-latomic` and the rest of FTLC's own library are ignored rather than loaded:
-FTLC has them built in. Any other `-lname` is looked for as `libname.so`, in the `-L` directories first and
-then `/usr/lib/<triple>`, `/lib/<triple>`, `/usr/local/lib`, `/usr/lib64`, `/usr/lib` and `/lib`. Not finding
-one is an error that says so, and compiling the library's sources is the answer to it.
+FTLC has them built in. Any other `-lname` is looked for as `libname.a` of FTLC's own objects first, and then
+as `libname.so` to load, in the `-L` directories before `/usr/lib/<triple>`, `/lib/<triple>`,
+`/usr/local/lib`, `/usr/lib64`, `/usr/lib` and `/lib`. An archive that holds someone else's objects is passed
+over for a shared library of the same name further along, and so is a library built for another architecture,
+which is what cross-compiling against a sysroot turns up. Finding neither is an error that says so, and
+compiling the library's sources is the answer to it.
 
 Only a call left undefined is bound this way, so a definition in the program always wins over the library's,
 and FTLC does not say that it did.
@@ -56,9 +59,7 @@ executable is no longer self-contained.
 
 ## Limits
 
-- **arm64 Linux is written but not yet run.** The executable it produces is correct to read -- interpreter,
-  `DT_NEEDED`, and a procedure linkage table of `adrp`/`ldr`/`br` -- but no arm64 machine has executed one.
-  x86-64 Linux is tested. macOS dylibs and Windows DLLs have always worked through the same attributes.
+- Linux on x86-64 and arm64. macOS dylibs and Windows DLLs have always worked through the same attributes.
 - **Threads FTLC starts itself and imports do not go together.** On x86-64 such a thread gets a thread
   control block of FTLC's own rather than the system C library's, so an imported function called *on* that
   thread finds the wrong thread state; calls from the main thread are fine, as are threads the library starts

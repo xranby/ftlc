@@ -28,13 +28,14 @@ StringView cstr_at(StringView s, usize at) {
 // symbols it defines, so a call that nothing on the command line defines can be bound to one of them.
 bool read_shared_library(const char* path, StringView image, SharedLib& out) {
     if (image.size() < 64 || image.substr(0, 4) != StringView("\x7f" "ELF", 4)) return false;
-    u16 type = 0, shentsize = 0, shnum = 0, shstrndx = 0;
+    u16 type = 0, machine = 0, shentsize = 0, shnum = 0, shstrndx = 0;
     u64 shoff = 0;
-    if (!take(image, 16, type) || !take(image, 40, shoff) || !take(image, 58, shentsize)
-        || !take(image, 60, shnum) || !take(image, 62, shstrndx))
+    if (!take(image, 16, type) || !take(image, 18, machine) || !take(image, 40, shoff)
+        || !take(image, 58, shentsize) || !take(image, 60, shnum) || !take(image, 62, shstrndx))
         return false;
     constexpr u16 et_dyn = 3;
-    if (type != et_dyn) return false;
+    // A library for another architecture is not this program's: cross-compiling finds plenty of those.
+    if (type != et_dyn || machine != arch_info.elf_machine) return false;
     if (!shoff || !shnum || shentsize < 64) return false;
 
     // Section headers: find .dynsym (and its string table through sh_link) and .dynamic.
