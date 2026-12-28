@@ -4012,8 +4012,11 @@ int compile_main(Options& opt) {
         const String& name = opt.libs[l].second;
         for (const String& dir : opt.lib_dirs)
             if (String p = dir + "/" + (name.starts_with(':') ? name.substr(1) : "lib" + name + ".a"); file_exists(p)) {
-                if (!contains(lib_paths.begin(), lib_paths.begin() + l, p))
-                    read_objects(p.c_str(), lib_units[l], runtime_library(name));
+                bool read = !contains(lib_paths.begin(), lib_paths.begin() + l, p);
+                // Read it tolerantly: an archive of someone else's objects is no use to us, and a shared
+                // library of the same name further along the path may well be.
+                if (read) read_objects(p.c_str(), lib_units[l], true);
+                if (read && lib_units[l].empty() && !runtime_library(name)) continue;
                 lib_paths[l] = std::move(p);
                 break;
             }
