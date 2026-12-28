@@ -1321,3 +1321,38 @@ struct dirent* readdir(DIR* d) {
   d->entry.d_name[255] = 0;
   return &d->entry;
 }
+#if defined(__linux__)
+long sendfile64(int out, int in, long* off, unsigned long count) { return sendfile(out, in, off, count); }
+int mount(const char* source, const char* target, const char* fs_type, unsigned long flags, const void* data) {
+  return (int)__ftl_sysret(
+      __builtin_syscall(__FTL_NR_mount, (long)source, (long)target, (long)fs_type, (long)flags, (long)data));
+}
+int umount2(const char* target, int flags) {
+  return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_umount2, (long)target, flags));
+}
+int umount(const char* target) { return umount2(target, 0); }
+#endif
+long lseek64(int fd, long off, int whence) { return lseek(fd, off, whence); }
+int ftruncate64(int fd, long n) { return ftruncate(fd, n); }
+int truncate64(const char* path, long n) { return truncate(path, n); }
+long pread64(int fd, void* p, unsigned long n, long off) { return pread(fd, p, n, off); }
+long pwrite64(int fd, const void* p, unsigned long n, long off) { return pwrite(fd, p, n, off); }
+void* mmap64(void* a, unsigned long n, int prot, int flags, int fd, long off) { return mmap(a, n, prot, flags, fd, off); }
+int fstat64(int fd, struct stat64* st) { return fstat(fd, (struct stat*)st); }
+int stat64(const char* path, struct stat64* st) { return stat(path, (struct stat*)st); }
+int lstat64(const char* path, struct stat64* st) { return lstat(path, (struct stat*)st); }
+int fstatat64(int dir, const char* path, struct stat64* st, int flags) { return fstatat(dir, path, (struct stat*)st, flags); }
+int open64(const char* path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = va_arg(ap, int);
+  va_end(ap);
+  return open(path, flags, mode);
+}
+int openat64(int dir, const char* path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = va_arg(ap, int);
+  va_end(ap);
+  return openat(dir, path, flags, mode);
+}
