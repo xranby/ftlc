@@ -11,8 +11,9 @@ namespace {
 
 constexpr u64 image_base = 0x400000;
 // Three PT_LOAD and PT_GNU_STACK, and for a program that imports from a shared library, PT_PHDR,
-// PT_INTERP and PT_DYNAMIC as well. A program with no imports keeps the layout it always had.
-constexpr u32 elf_phnum_static = 4, elf_phnum_dynamic = 7;
+// PT_INTERP, PT_DYNAMIC and PT_TLS as well. A program with no imports keeps the layout it always had.
+// The PT_TLS slot is left as a zeroed PT_NULL, which loaders ignore, when the program has no TLS.
+constexpr u32 elf_phnum_static = 4, elf_phnum_dynamic = 8;
 constexpr u32 elf_headers_size = 64 + elf_phnum_static * 56;
 constexpr usize text_offset = target_os_windows ? os_info.max_page : (elf_headers_size + 15) & ~usize(15);
 constexpr u64 page = os_info.max_page;
@@ -570,7 +571,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     u16 phnum = u16(im.empty() ? elf_phnum_static : elf_phnum_dynamic);
     put(16, u16{2}, u16{arch_info.elf_machine}, u32{1}, u64{image_base + text_off}, u64{64});
     put(52, u16{64}, u16{56}, phnum);
-    constexpr u32 pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6, pt_gnu_stack = 0x6474e551;
+    constexpr u32 pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6, pt_tls = 7, pt_gnu_stack = 0x6474e551;
     constexpr u32 pf_x = 1, pf_w = 2, pf_r = 4;
     usize ph = 64;
     auto segment = [&](u32 type, u32 flags, u64 off, u64 addr, u64 file_size, u64 mem_size, u64 align) {
@@ -586,6 +587,12 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     segment(pt_load, pf_r, ro_off, ro_addr, ro.size(), ro.size(), page);
     segment(pt_load, pf_r | pf_w, data_off, data_addr, data.size(), max<usize>(bss, 1), page);
     if (!im.empty()) segment(pt_dynamic, pf_r | pf_w, data_off + im.got_size(), dynamic_addr, dynamic_size, dynamic_size, 8);
+    // The loader reserves and initialises this block below the thread pointer it hands us. ftlc's own
+    // offsets count down from the end of the block, which is where the thread pointer lands, so they are
+    // already the local-exec offsets glibc computes -- provided the block keeps its alignment padding.
+    // Giving p_filesz == p_memsz spares us ELF's rule that the initialised part must come first.
+    if (!im.empty() && tls_size)
+        segment(pt_tls, pf_r, data_off + (tls_start - data_addr), tls_start, tls_size, tls_size, tls_align);
     segment(pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
     if (syms)
         append_symbols(out, tail, data_off + data.size(), img, m,

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "ir/lower.h"
+#include "driver/shared_lib.h"
 
 #include "front/unsupported.h"
 #include "ir/alias.h"
@@ -464,6 +465,15 @@ class Lowerer {
         }
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
+        // A call nothing on the command line defines, but a shared library given with -l does: bind it
+        // there, the way import_module/import_name would have.
+        if (opts.link && !linked_shared_libs.empty())
+            for (auto [g, u] : undefined) {
+                Function* irf = LowerShared::node_of(g).irf;
+                if (mod.host_imports.contains(irf) || g->va) continue;
+                if (const SharedLib* lib = shared_lib_defining(irf->name))
+                    mod.host_imports[irf] = {lib->soname, irf->name};
+            }
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
