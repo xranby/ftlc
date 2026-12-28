@@ -1,0 +1,2 @@
+# Build output: the compiler, its generated sources and the training cache.
+/build/
