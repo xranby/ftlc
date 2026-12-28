@@ -66,6 +66,7 @@ executable is no longer self-contained.
   itself, and since FTLC cannot tell at compile time which thread a call will run on, this is not diagnosed.
   On arm64 the two layouts disagree about which side of the thread pointer the block sits on, which FTLC
   cannot paper over, so a program that imports and starts its own threads is an error there.
+- **Not with `-pie`.** A program that imports is linked at a fixed address; asking for both is an error.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.
