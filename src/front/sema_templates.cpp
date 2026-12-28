@@ -7671,7 +7671,11 @@ bool Parser::concept_id_at(usize k) {
             e
             && ((e->kind == EntryKind::Var && e->depth > 0)
                 || (!e->rt && e->kind != EntryKind::Type && e->kind != EntryKind::Namespace))) {
-            return in_runtime();
+            // A same-name entity in an enclosing namespace does not hide a concept declared nearer the
+            // current scope: inside 'jau::req', 'function<T>' is 'jau::req::function', not 'jau::function'.
+            const ConceptDef* cd = e->depth == 0 ? concept_named(peek(k).sym, k) : nullptr;
+            int rank = cd ? ns_rank(cd->ns) : -1;
+            if (rank < 0 || ns_rank(e->ns) <= rank) return in_runtime();
         }
     }
     return true;
