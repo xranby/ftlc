@@ -1377,6 +1377,20 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool access_denied(StructDef* n, const AccessQuery& q, const StructDef* obj, bool nonstatic);
     void check_member_access(Type* naming, u32 name, SrcLoc loc, Type* obj = nullptr);
     void check_func_access(Type* naming, Func* f, SrcLoc loc, Type* obj = nullptr);
+    // A member definition outside its class is in the scope of that class ([class.access.general]), but the
+    // declarator-id that names the class is parsed after the decl-specifier-seq, so access checks made while
+    // parsing the specifiers are held here and replayed once the class (if any) is known.
+    struct HeldAccess {
+        Type* naming;
+        Type* obj;
+        Func* f;
+        Func* in_fn;  // fn_ as it was when the check was held, so replaying sees the same access context
+        SrcLoc loc;
+        u32 name;
+    };
+    bool defer_access_ = false;
+    Vec<HeldAccess> held_access_;
+    void flush_held_access();
     void check_default_cmp_access(Type* cls, u32 op_sym, SrcLoc loc);
     bool check_base_access(Type* base, Type* derived, SrcLoc loc);
     void check_using_access(Type* base, u32 name, SrcLoc loc);
