@@ -1804,11 +1804,27 @@ void Parser::check_member_access(Type* naming, u32 name, SrcLoc loc, Type* obj) 
     bool nonstatic = find_field(naming, name, &off, &via) != nullptr;
     if (a == 0 && !nonstatic) return;
     if (!access_denied(n, q, obj && obj->is_struct() ? obj->sd : n, nonstatic)) return;
+    if (defer_access_) {
+        held_access_.push_back({naming, obj, nullptr, fn_, loc, name});
+        return;
+    }
     if (a == 0)
         fatal(loc, "'{}' is an inaccessible base of '{}'", Types::display(naming), Types::display(obj));
     StringView s = interner().name(name), c = interner().name(m->name);
     fatal(loc, "'{}' is a {} member of '{}'", s, a == 1 ? "protected" : "private",
           c);
+}
+
+void Parser::flush_held_access() {
+    if (held_access_.empty()) return;
+    Vec<HeldAccess> held;
+    held.swap(held_access_);
+    Override now(defer_access_, false);
+    for (const HeldAccess& h : held) {
+        Override ctx(fn_, h.in_fn);
+        if (h.f) check_func_access(h.naming, h.f, h.loc, h.obj);
+        else check_member_access(h.naming, h.name, h.loc, h.obj);
+    }
 }
 
 const StructDef* Parser::access_decl_class(const StructDef* n, const AccessQuery& q) {
@@ -1845,6 +1861,10 @@ void Parser::check_func_access(Type* naming, Func* f, SrcLoc loc, Type* obj) {
         if (!(a = f->access)) return;
     }
     if (!access_denied(n, q, obj && obj->is_struct() ? obj->sd : f->is_ctor ? built : n, !f->is_static)) return;
+    if (defer_access_) {
+        held_access_.push_back({naming, obj, f, fn_, loc, 0});
+        return;
+    }
     if (a == 0)
         fatal(loc, "'{}' is an inaccessible base of '{}'", Types::display(naming), Types::display(obj));
     const char* acc = a == 1 ? "protected" : "private";
