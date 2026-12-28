@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Shared libraries on x86-64 Linux: `-lname` and the `import_module` / `import_name` attributes bind a call to
+- Shared libraries on Linux, x86-64 and arm64: `-lname` and the `import_module` / `import_name` attributes bind a call to
   a library the system loads at startup, so an ftlc program can call SDL2, GLESv2 and the like. An executable
   that imports nothing is unchanged. See [shared libraries](../shared-libraries.md).
 - Out-of-class member definitions are in their class's scope, so the decl-specifier-seq may name a private
