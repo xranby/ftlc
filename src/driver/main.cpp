@@ -1745,7 +1745,11 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     for (usize i : sel.scan.includes) {
         a = name_open(src, i + 8, a);
         if (a == StringView::npos) break;
-        if (src[a] == '\n') continue;
+        if (src[a] == '\n') {
+            // Its name is a macro's: there is no telling yet what is in it.
+            sel.all |= cxx;
+            continue;
+        }
         usize b = src.find_first_of(">\"\n", a + 1);
         if (b == StringView::npos) break;
         StringView h = src.substr(a + 1, b - a - 1);
