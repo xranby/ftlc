@@ -242,6 +242,9 @@ void __ftl_exit(int code) {
   if (__ftl_atexit_hook) __ftl_atexit_hook();
   if (__ftl_fflush_hook) __ftl_fflush_hook();
   __ftl_flush();
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[13]) __ftl_host_call(code, 0, 0, 0, __ftl_host_pthread[13]);
+#endif
 #if defined(__APPLE__)
   if (__builtin_ftl_written(__ftl_dl_opened) && __ftl_dl_opened) __darwin_exit(code);
 #endif

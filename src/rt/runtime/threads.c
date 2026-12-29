@@ -2,6 +2,17 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 long __ftl_tls_info[5] = {1, 1, 1, 64, 1};
+#if !defined(__ftl_host_os__)
+// A program that imports from a shared library has the system's C library in it, whose functions work only on threads
+// that library made. So such a program starts its threads through these, which the linker fills in: pthread_create,
+// pthread_attr_init, _setstacksize, _setdetachstate, _getstack, _destroy, pthread_getattr_np, pthread_key_create,
+// pthread_setspecific, malloc, free, realloc, memalign, exit, getauxval and __cxa_atexit. The last is 1 in such a program, and what tells it apart: the others are zero where the C library
+// has no such function.
+long __ftl_host_pthread[17];
+// 1 in a shared library, where the compiler sets it and what depends on it stays.
+long __ftl_in_shared;
+long __ftl_host_call(long a, long b, long c, long d, long fn);
+#endif
 void __ftl_ssp_init(void) {
   const unsigned char* r = (const unsigned char*)__ftl_auxval(25);
   unsigned long c = 0;
@@ -20,10 +31,7 @@ long __ftl_now_ns(void) {
 #endif
   return ts[0] * 1000000000 + ts[1];
 }
-void* __ftl_self_tp(void) {
-  if (__builtin_ftl_glibc_bridge()) return __builtin_ftl_glibc_bridge_self();
-  return (void*)__builtin_ftl_asm(19);
-}
+void* __ftl_self_tp(void);
 int sched_yield(void);
 void __ftl_mutex_lock_slow(int* m) {
   for (int spin = 0; spin < 100; spin++) {
@@ -202,6 +210,13 @@ __thread struct __ftl_thread* __ftl_self_thread;
 struct __ftl_thread __ftl_main_thread = {-1};
 #define __FTL_HANDLE(t) ((t) ? (t) : &__ftl_main_thread)
 __thread int __ftl_tid;
+void* __ftl_self_tp(void) {
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[16] && !__ftl_in_shared && __ftl_self_thread) return (char*)__ftl_self_thread - 64;
+#endif
+  if (__builtin_ftl_glibc_bridge()) return __builtin_ftl_glibc_bridge_self();
+  return (void*)__builtin_ftl_asm(19);
+}
 void __ftl_thread_main(struct __ftl_thread* t);
 void __ftl_tls_fini(void);
 void __ftl_thread_exit(void* r);
@@ -600,6 +615,13 @@ int pthread_getattr_np(pthread_t t, pthread_attr_t* a) {
   if (h == &__ftl_main_thread) {
     a->__r[0] = 0;
     __ftl_main_stack(&lo, &hi);
+  } else if (__ftl_host_pthread[16]) {
+    long attr[8];
+    unsigned long size = 0;
+    if (__ftl_host_call(((long*)h)[-2], (long)attr, 0, 0, __ftl_host_pthread[6])) return 3;
+    __ftl_host_call((long)attr, (long)&lo, (long)&size, 0, __ftl_host_pthread[4]);
+    __ftl_host_call((long)attr, 0, 0, 0, __ftl_host_pthread[5]);
+    hi = lo + (long)size;
   }
 #if defined(__linux__)
   else if (h->stack_top) {
