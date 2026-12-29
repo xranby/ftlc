@@ -4624,6 +4624,11 @@ void Executable::begin(IR::Module& m) {
         lse_global = i32(m.globals.size());
         m.globals.push_back(std::move(lse));
     }
+    if (shared_bare) {
+        add_tls_slot(m);
+        a.ins(ret());
+        return;
+    }
     if (shared_output) {
         add_tls_slot(m);
         a.ins(ldstp(false, false, 3, FP, LR, SP, -16));

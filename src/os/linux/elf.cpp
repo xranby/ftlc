@@ -35,7 +35,7 @@ constexpr StringView host_pthread_names[] = {
     "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific",
     "malloc", "free", "realloc", "memalign", "exit", "getauxval", "__cxa_atexit",
     "setlocale", "nl_langinfo", "environ", "__errno_location",
-    "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "dlinfo", "dlvsym", "dl_iterate_phdr", "pthread_self"};
+    "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "dlinfo", "dlvsym", "dl_iterate_phdr", "pthread_self", "fork"};
 
 struct Imports {
     struct One {
@@ -111,7 +111,7 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
     };
     for (const Reloc& r : img.relocs) {
         if (!r.func && !r.is_string && r.index >= 0 && usize(r.index) < m.globals.size() && im.pthread_table < 0
-            && m.globals[r.index].name == "__ftl_host_pthread")
+            && !shared_bare && m.globals[r.index].name == "__ftl_host_pthread")
             im.pthread_table = r.index;
         if (r.kind != RelocKind::CallRel32 && r.kind != RelocKind::A64Call26) continue;
         if (!r.func || r.func->text_pos >= 0 || !r.func->undefined) continue;
@@ -317,8 +317,7 @@ Vec<u8> build_dynamic(const Imports& im, u64 got_at, bool pie, const SharedParts
         d.push_back({DtSoname, im.soname_at});
         d.push_back({DtRela, shared.rela});
         d.push_back({DtRelaSz, shared.rela_size});
-        d.push_back({DtInit, shared.init});
-        d.push_back({DtFini, shared.fini});
+        if (!shared_bare) d.push_back({DtInit, shared.init}), d.push_back({DtFini, shared.fini});
         pie = false;
         d.push_back({DtFlags, u64{DfBindNow} | u64{DfStaticTls}});
     } else d.push_back({DtFlags, DfBindNow});
@@ -616,7 +615,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     }
     // .got.plt and .dynamic have to be writable, so they head the data segment. Their contents need
     // data_addr, which is only settled inside the loop below, so reserve the room and fill it after.
-    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 14 + 5 * shared_output + (im.run_path_at != 0)) * 16;
+    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 14 + (shared_bare ? 3 : 5) * shared_output + (im.run_path_at != 0)) * 16;
     if (!im.empty()) data.assign(im.got_size() + import_dynamic_size, 0);
     for (u8 part : {Ro, Relro, Data}) {
         if (part == Relro) {
@@ -701,7 +700,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             // The loader applies these, plainly written for the older ones, and one more to the slot for thread-locals.
             sort(at);
             relative.rela = std::move(at);
-            relative.rela.push_back(glob_addr[tls_slot]);
+            if (!shared_bare) relative.rela.push_back(glob_addr[tls_slot]);
+            else if (glob_live[usize(tls_slot)]) fatal("with -nostartfiles nothing makes a thread its thread-locals: the code cannot use errno, malloc and the like");
         } else relative = encode_relative(std::move(at));
         align_data(8);
         relr_addr = data_addr + data.size(), rela_addr = relr_addr + 8 * relative.relr.size();
@@ -731,9 +731,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         const Function* fini = nullptr;
         for (const Function* f : m.funcs)
             if (f->is_runtime && f->name == "__ftl_shared_fini") fini = f;
-        if (!fini || fini->text_pos < 0) fatal("internal: a shared library without its end");
+        if (!shared_bare && (!fini || fini->text_pos < 0)) fatal("internal: a shared library without its end");
         Vec<u8> dynamic = build_dynamic(im, got_addr, true, {rela_addr, 24 * relative.rela.size(), image_base + text_off + img.entry,
-                                                              image_base + text_off + u64(fini->text_pos)});
+                                                              shared_bare ? 0 : image_base + text_off + u64(fini->text_pos)});
         std::memcpy(image_at(import_dynamic_addr), dynamic.data(), dynamic.size());
     }
     if (!im.empty()) build_import_relocs(im, got_addr, im.pthread_table < 0 ? 0 : glob_addr[im.pthread_table], plt_addr, image_base + text_off);
@@ -764,7 +764,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         for (u64 at : relative.rela) {
             u64 v;
             std::memcpy(&v, image_at(at), 8);
-            if (shared_output && at == glob_addr[tls_slot]) put(at, u64{arch_info.arch == Arch::A64 ? 1030u : 18u}, u64{0});
+            if (shared_output && !shared_bare && at == glob_addr[tls_slot]) put(at, u64{arch_info.arch == Arch::A64 ? 1030u : 18u}, u64{0});
             else put(at, u64{arch_info.arch == Arch::A64 ? 1027u : 8u}, v);
         }
         u64 no_symbols = rela_addr + 24 * relative.rela.size();
