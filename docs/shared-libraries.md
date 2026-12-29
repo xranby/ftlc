@@ -133,11 +133,16 @@ executable is no longer self-contained.
   by name. The attribute works on macOS, Windows and WASI.
 - **A struct cannot be passed by value through a function pointer that came from a library**, such as from `dlsym`. That is
   not diagnosed. Calling the function by name works.
-- **FTLC's own `dlopen` returns null.** A dynamic executable can import the host's and use that:
+- **`dlopen` needs a program that loads a library already.** There, and in a shared library, `dlopen`, `dlsym`, `dladdr`
+  and the others are the system's. In a static program `dlopen` returns null; importing any function from `libc.so.6`
+  makes it a dynamic one:
 
   ```c
-  __attribute__((import_module("libc.so.6"), import_name("dlopen"))) void* host_dlopen(const char*, int);
+  __attribute__((import_module("libc.so.6"), import_name("gnu_get_libc_version"))) const char* libc_version(void);
   ```
+- **Thread and signal functions from `dlsym` are the system's**, and do not know FTLC's `pthread_t`, attributes or signal
+  handlers. `sigaction`, `pthread_setname_np`, `pthread_getname_np`, `pthread_getcpuclockid` and
+  `pthread_condattr_setclock` are FTLC's there too.
 
 ## Cost
 
@@ -154,7 +159,7 @@ Most of that is opening and mapping the dependency chain and running its initial
 so it grows with the number of libraries rather than the number of calls. Importing from one library you need
 is cheap; pulling in a chain of 40 is not.
 
-If the library is only sometimes needed, importing the host's `dlopen` and loading it on demand moves the cost
+If the library is only sometimes needed, loading it on demand with `dlopen` moves the cost
 to the first use and skips it entirely on the runs that never get there. If it is always needed, that buys
 nothing — the same work happens either way.
 

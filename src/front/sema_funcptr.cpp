@@ -169,6 +169,7 @@ String Parser::wrap_key(Type* fty) {
 }
 
 i64 Parser::func_id(Func* f, Type* sig) {
+    if (shared_output) [[unlikely]] f = system_memory(f, f->loc);
     f = same_entity(f);
     if (!unevaluated()) f->address_used = true;
     if (!f->body && !f->runtime) {
