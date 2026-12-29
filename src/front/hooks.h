@@ -19,7 +19,7 @@ namespace Ftl {
     X(array_elems)                                                                                     \
     \
     X(lib_vector) X(lib_basic_string) X(lib_char_traits) X(lib_astring) X(lib_vec_members) \
-    X(lib_owning_ops) X(lib_owning_rev) X(lib_str_members) X(lib_map_btree)                     \
+    X(lib_owning_ops) X(lib_owning_rev) X(lib_str_members) X(lib_map_btree) X(lib_host_out) X(lib_host_in) \
     \
     X(rt_callable_manage) X(rt_uncaught) X(rt_fmt_user) X(rt_fmt_put) X(rt_fmt_put_n)
 #define FTL_NAMES(X) X(lib_move) X(lib_forward) X(lib_max) X(lib_min) X(lib_invoke) X(lib_swap) X(lib_to_string) X(lib_visit) X(lib_holds_alternative) X(lib_get_if) X(lib_get) X(lib_pair) X(lib_sort) X(lib_reverse) X(lib_less) X(lib_greater) X(lib_array)

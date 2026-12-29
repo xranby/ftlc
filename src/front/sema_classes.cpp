@@ -8605,6 +8605,147 @@ String Parser::mangle(Type* t) {
     return s.bad || i != plain.size() ? plain : r;
 }
 
+// The name of a function of namespace scope as C++ compilers for Linux write it, or none for what this does not cover.
+String Parser::mangle_function(const Func* f) {
+    StringView name = interner().name(f->name);
+    if (f->cls || f->tmpl_inst || (f->attrs & FnAttr::Internal) || name.contains("operator") || name.contains('<')) return {};
+    Vec<StringView> parts;
+    for (usize at = 0, c = 0; c != StringView::npos; at = c + 2) {
+        c = name.find("::", at);
+        parts.push_back(name.substr(at, c == StringView::npos ? c : c - at));
+        if (parts.back().empty()) return {};
+    }
+    const bool in_std = parts[0] == "std" && parts.size() > 1, nested = parts.size() > (in_std ? 2u : 1u);
+    String own = in_std ? "St" : "", args;
+    for (usize k = in_std; k < parts.size(); ++k) own += std::to_string(parts[k].size()) + String(parts[k]);
+    if (nested) own = "N" + own + "E";
+    for (usize k = f->hidden; k < f->ty->params.size(); ++k) args += mangle_plain(Types::unqual(f->ty->params[k]));
+    if (f->ty->variadic) args += "z";
+    else if (args.empty()) args = "v";
+    // A function that returns one of the newer library types and does not show it in its parameters has a tag.
+    const bool tag = !args.contains("7__cxx11") && mangle_plain(f->ty->base).contains("7__cxx11");
+    const String plain = own + args;
+    ItaniumSubst s{plain, {}, false};
+    usize i = 0;
+    String r = nested ? s.name(i, own.size(), true) : (i = own.size(), own);
+    if (tag) r.insert(nested ? r.size() - 1 : r.size(), "B5cxx11");
+    while (!s.bad && i < plain.size()) {
+        if (plain[i] == 'z') r += plain[i++];
+        else r += s.type(i);
+    }
+    return s.bad ? String() : "_Z" + r;
+}
+
+// Whether a C++ library made with the system's compiler lays out a type as ftlc does, and if not, whether there is a
+// bridge for it: see src/rt/prelude/host_layout.hpp.
+Parser::HostLayout Parser::host_layout(const Type* t, bool c_linkage, int depth) {
+    using enum HostLayout;
+    if (depth > 6) return Same;
+    if (t->kind == TypeKind::Ref) t = t->base;
+    else if (t->kind == TypeKind::Ptr) {
+        if (c_linkage || !t->base) return Same;
+        const Type* b = t->base->elem();
+        return b->is_owning() || (b->is_struct() && b->sd && b->sd->tmpl && b->sd->tmpl->runtime)
+                || (b->is_struct() && b->sd && b->sd->user_class && host_layout(b, c_linkage, depth + 1) != Same)
+            ? Unknown : Same;
+    }
+    t = t->elem();
+    if (t->is_string()) return Bridged;
+    if (t->is_vector()) return t->base->kind == TypeKind::Bool || host_layout(t->base, false, depth + 1) == Unknown ? Unknown : Bridged;
+    if (!t->is_struct() || !t->sd || !t->sd->complete) return Same;
+    StringView n = interner().name(t->sd->tmpl ? t->sd->tmpl->name : t->sd->name);
+    if (!t->sd->user_class && !(t->sd->tmpl && !t->sd->tmpl->runtime)) {
+        if (n == "string_view" || n.starts_with("basic_string_view<char,")) return Bridged;
+        if (!t->sd->tmpl) return n.starts_with("basic_") ? Unknown : Same;
+        static constexpr StringView alike[] = {"array", "span", "complex", "initializer_list", "pair", "tuple", "optional",
+                                               "duration", "time_point", "atomic"};
+        if (std::ranges::find(alike, n) == std::end(alike)) return n.starts_with("__ftl_") ? Same : Unknown;
+        for (const auto& [sym, a] : t->sd->bindings)
+            if (a.ty && a.ty->kind != TypeKind::TParam && host_layout(a.ty, false, depth + 1) != Same) return Unknown;
+        return Same;
+    }
+    for (const BaseSpec& b : t->sd->bases)
+        if (host_layout(b.ty, false, depth + 1) != Same) return Unknown;
+    for (const Field& f : t->sd->fields)
+        if (host_layout(f.ty, c_linkage, depth + 1) != Same) return Unknown;
+    return Same;
+}
+
+// Instantiates the bridge for f and returns the function that takes its place.
+Func* Parser::host_bridge(Func* f, bool out) {
+    TemplateDef* td = hook_template(out ? HookId::lib_host_out : HookId::lib_host_in);
+    if (!td) fatal(f->loc, "internal: no bridge for the library's layout");
+    ThinVec<Type*> ps;
+    for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
+        Type* p = f->ty->params[k];
+        ps.push_back(p->kind == TypeKind::Ref && p->copy_in ? p->base : p);
+    }
+    Type* cls = instantiate_class(td, {TArg{nullptr, ++host_bridges_}, TArg{f->ty->base, 0}, TArg{make_pack(std::move(ps)), 0}});
+    complete_lazy(cls);
+    Func *call = nullptr, *go = nullptr;
+    for (Func* m : cls->sd->methods) {
+        StringView n = interner().name(m->method);
+        if (n == "call") call = m;
+        else if (n == "go") go = m;
+    }
+    if (!call || !go) fatal(f->loc, "internal: the bridge for the library's layout is incomplete");
+    use(go);
+    if (out) {
+        if (auto it = prog_.host_names.find(f); it != prog_.host_names.end()) {
+            Array<u32, 3> names = it->second;
+            if (!names[1]) names[1] = f->name + 1;
+            prog_.host_names.erase(f);
+            prog_.host_names[call] = names;
+        }
+        String symbol = prog_.host_symbols.contains(f) ? prog_.host_symbols[f] : String(interner().name(f->name));
+        prog_.host_symbols[call] = std::move(symbol);
+        f->link = go;
+    } else {
+        call->link = f;
+    }
+    return go;
+}
+
+void Parser::bridge_host_layouts() {
+    if (!fn_stubs() || !(cxx() || unit_langs_)) return;
+    auto worst = [&](const Func* f, bool c_linkage, const Type*& which) {
+        HostLayout w = HostLayout::Same;
+        auto look = [&](const Type* t) {
+            if (HostLayout l = host_layout(t, c_linkage); l > w) w = l, which = t;
+        };
+        look(f->ty->base);
+        for (usize k = f->hidden; k < f->ty->params.size(); ++k) look(f->ty->params[k]);
+        return w;
+    };
+    for (usize k = 0; k < prog_.funcs.size(); ++k) {
+        Func* f = prog_.funcs[k];
+        if (f->body || f->runtime || f->link || f->cls || !f->referenced) continue;
+        const bool named = prog_.host_names.contains(f), c_linkage = f->extern_c || f->c_linkage == 1;
+        if (!named && !c_linkage)
+            if (String m = mangle_function(f); !m.empty() && shared_lib_defining(m)) prog_.host_symbols[f] = std::move(m);
+        if (!named && !prog_.host_symbols.contains(f) && !shared_lib_defining(interner().name(f->name))) continue;
+        const Type* t = nullptr;
+        HostLayout l = worst(f, c_linkage, t);
+        if (l == HostLayout::Unknown || (l != HostLayout::Same && f->ty->variadic))
+            fatal(f->loc, "'{}' is in a shared library, which lays out '{}' otherwise than FTLC, and there is no bridge between the two",
+                  interner().name(f->name), Types::display(t));
+        if (l == HostLayout::Bridged) host_bridge(f, true);
+    }
+    Vec<Func*> given;
+    for (u32 k : fn_taken_) given.push_back(func_by_id_[k]);
+    if (shared_output) given.insert(given.end(), shared_exports_.begin(), shared_exports_.end());
+    for (Func* f : given) {
+        while (f->link) f = f->link;
+        if (prog_.fn_bridges.contains(f)) continue;
+        const Type* t = nullptr;
+        if (!f->body || f->runtime || f->ty->variadic || f->hidden != f->ty->base->is_aggregate()) continue;
+        HostLayout l = worst(f, false, t);
+        if (l == HostLayout::Bridged) prog_.fn_bridges[f] = host_bridge(f, false);
+        else if (l == HostLayout::Unknown && std::ranges::contains(shared_exports_, f)) prog_.unexported[f] = t;
+    }
+    drain_lazy();
+}
+
 Expr* Parser::ref_cast_check(Expr* r, Type* target, SrcLoc loc) {
     Var* rp = new_temp(ptr(target), loc);
     Expr* set = assign(var_ref(rp, loc), r);

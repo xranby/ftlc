@@ -14,6 +14,17 @@ struct SharedLib {
 // Parses an ET_DYN ELF image: its DT_SONAME and the symbols it defines. False if it is not one.
 bool read_shared_library(const char* path, StringView image, SharedLib& out);
 
+// Set when writing a shared library, and what it is called to the loader.
+inline bool shared_output = false;
+inline String shared_soname;
+// Where function pointers' stubs go, see Program::first_fn_id. Each library has a range of its own, as they are fixed when
+// it is made: 1 MiB below 256 GiB, by the name, which any address space has room for.
+inline i64 first_fn_stub = 0x10000;
+inline void set_shared_output(StringView soname) {
+    shared_output = true, shared_soname = String(soname);
+    first_fn_stub = (i64{1} << 33) + i64(fnv1a(soname) % 245760) * (i64{1} << 20);
+}
+
 // Set while linking, for the lowering pass to bind calls nothing else defines.
 inline Vec<SharedLib> linked_shared_libs;
 

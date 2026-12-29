@@ -235,6 +235,9 @@ void __ftl_exit(int code) {
   if (__ftl_atexit_hook) __ftl_atexit_hook();
   if (__ftl_fflush_hook) __ftl_fflush_hook();
   __ftl_flush();
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[13]) __ftl_host_call(code, 0, 0, 0, __ftl_host_pthread[13]);
+#endif
   __builtin_syscall(__FTL_NR_exit_group, code);
 }
 void exit(int code) { __ftl_exit(code); }

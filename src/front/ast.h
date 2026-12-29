@@ -771,6 +771,22 @@ struct Program {
     i64 fn_ids = 0, first_fn_id = 0;
     Vec<Func*> fn_by_id;
     UnorderedMap<const Func*, Vec<const Func*>> fn_takers;
+    // What a function pointer holds: 16 and up, or in a program that loads shared libraries the address of a 16-byte stub
+    // that the runtime makes at startup, so that a library can call it. See __ftl_host_init in src/rt/os/linux.c.
+    static constexpr i64 fn_stub_size = 16;
+    // The latter kind, by position, and which the program itself takes the address of.
+    Vec<Func*> fn_stubs;
+    // What takes the place of one there, for a library that lays out its parameters otherwise.
+    UnorderedMap<const Func*, Func*> fn_bridges;
+    // Functions of a shared library that others cannot call, for a type that only ftlc lays out so.
+    UnorderedMap<const Func*, const Type*> unexported;
+    // Calls an address in a library with any arguments, for a result that is an integer, a double or a float.
+    Func* host_vcall[3] = {};
+    // The name of a function in a shared library, where it is not the one in the source.
+    UnorderedMap<const Func*, String> host_symbols;
+    Vec<u32> fn_taken;
+    // By the argument that holds the address of the packed ones: 'i' for an integer or pointer, 'f' for a double.
+    UnorderedMap<const Expr*, String> vararg_kinds;
     struct WeakInit {
         Var* obj;
         u32 off;

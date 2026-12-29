@@ -233,6 +233,7 @@ struct Options {
     Vec<Pair<usize, String>> libs;
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
+    String soname;
     Vec<String> include_dirs;
     Vec<String> quote_dirs, system_dirs, after_dirs;
     String predefs;
@@ -262,6 +263,7 @@ struct Options {
     u8 pic = 0, pie = 0;
     bool reactor = false;
     bool strip = false;
+    bool shared = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
     bool compile_only = false;
@@ -984,8 +986,13 @@ Options parse_args(int argc, char** argv) {
                 StringView flag = StringView(a).substr(at, e - at);
                 if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true;
                 if (Ftl::target_can_pie && (flag == "-no-pie" || flag == "--no-pie")) o.link.pie = false;
-                if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
-                    option_error("'%s': FTLC does not support shared libraries (it writes static executables)", a.c_str());
+                if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable") {
+                    if (!Ftl::target_os_linux) option_error("'%s': FTLC does not write shared libraries for this target", a.c_str());
+                    o.shared = true;
+                }
+                if (flag.starts_with("-soname=") || flag.starts_with("--soname=")) o.soname = String(flag.substr(flag.find('=') + 1));
+                else if ((flag == "-soname" || flag == "-h" || flag == "--soname") && e < a.size())
+                    v = e + 1, e = min(a.find(',', v), a.size()), o.soname = a.substr(v, e - v);
                 if (e == v && e < a.size() && (flag == "-l" || flag == "-L" || flag == "-z")) v = e + 1, e = min(a.find(',', v), a.size());
                 if (e > v && a.compare(at, 2, "-l") == 0) o.libs.push_back({o.inputs.size(), a.substr(v, e - v)});
                 if (e > v && a.compare(at, 2, "-L") == 0) o.lib_dirs.push_back(a.substr(v, e - v));
@@ -1235,9 +1242,10 @@ Options parse_args(int argc, char** argv) {
             while (++i < argc) o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
-        else if (a == "-shared")
-            option_error("'%s': FTLC does not support shared libraries (it writes static executables)",
-                         a.c_str());
+        else if (a == "-shared") {
+            if (!Ftl::target_os_linux) option_error("'%s': FTLC does not write shared libraries for this target", a.c_str());
+            o.shared = true;
+        }
         else if (a == "-pg" || a == "--coverage")
             option_error("'%s': FTLC does not support profiling or coverage",
                        a.c_str());
@@ -4151,7 +4159,12 @@ int compile_main(Options& opt) {
             );
         libs_linked |= !lib_units[l].empty();
     }
-    if (opt.inputs.size() == 1 && !is_object_path(opt.input) && !libs_linked
+    if (opt.shared) {
+        StringView out(opt.output);
+        Ftl::set_shared_output(opt.soname.empty() ? out.substr(out.rfind('/') + 1) : StringView(opt.soname));
+        opt.link.pie = true;
+    }
+    if (opt.inputs.size() == 1 && !opt.shared && !is_object_path(opt.input) && !libs_linked
         && input_lang(opt, opt.input) < Options::Lang::Asm)
         return compile(opt, nullptr, nullptr);
     Vec<Unit> units;
@@ -4168,6 +4181,17 @@ int compile_main(Options& opt) {
         const char* in = opt.inputs[k];
         if (!is_object_path(in)) units.push_back(unit_from_source(opt, in, &opt.include_dirs, k)), units.back().fresh = sources = true;
         else if (first_mention(in)) read_objects(in, units);
+    }
+    if (opt.shared) {
+        // What runs as the library is loaded is made as for a program: the constructors, before an empty main.
+        String name = Ftl::temp_root() + "/ftlc-shared-XXXXXX";
+        int fd = mkstemp(name.data());
+        String empty = name + ".c";
+        if (fd < 0 || rename(name.c_str(), empty.c_str()) || write(fd, "int main(void) { return 0; }\n", 29) != 29) Ftl::fatal("cannot write '%s'", empty.c_str());
+        close(fd);
+        units.push_back(unit_from_source(opt, empty.c_str(), &opt.include_dirs, opt.inputs.size()));
+        units.back().fresh = true;
+        unlink(empty.c_str());
     }
     select_members(units);
     if (opt.level_default) {

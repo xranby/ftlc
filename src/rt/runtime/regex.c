@@ -1314,6 +1314,10 @@ static unsigned long* __ftl_auxv_entry(unsigned long type) {
 }
 #endif
 unsigned long __ftl_auxval(unsigned long type) {
+#if !defined(__ftl_host_os__)
+  // The environment of a library loaded late is no way to find the vector after it.
+  if (__ftl_in_shared) return (unsigned long)__ftl_host_call((long)type, 0, 0, 0, __ftl_host_pthread[14]);
+#endif
   unsigned long* e = __ftl_auxv_entry(type);
   return e ? e[1] : 0;
 }

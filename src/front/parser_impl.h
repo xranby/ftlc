@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "driver/shared_lib.h"
 #include "arch/x64/att_asm.h"
 #include "front/hooks.h"
 #include "front/conversion_sequence.h"
@@ -941,6 +942,14 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* dyn_typeid_ = nullptr;
     String mangle(Type* t);
     String mangle_plain(Type* t);
+    String mangle_function(const Func* f);
+    enum class HostLayout : u8 { Same, Bridged, Unknown };
+    HostLayout host_layout(const Type* t, bool c_linkage, int depth = 0);
+    Func* host_bridge(Func* f, bool out);
+    void bridge_host_layouts();
+    void use_system_memory();
+    i32 host_bridges_ = 0;
+    Vec<Func*> shared_exports_;
     UnorderedMap<String, Var*> typeids_;
     UnorderedMap<String, u32> typeid_names_;
     UnorderedMap<StructDef*, Var*> class_typeids_;
@@ -3558,8 +3567,19 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<Func*, i64> func_ids_;
     Vec<Func*> func_by_id_;
     static constexpr i64 first_func_id = 16;
+    i8 fn_stubs_ = -1;  // whether function pointers are addresses of stubs, once it matters
+    UnorderedSet<u32> fn_taken_;
+    bool fn_stubs() {
+        if (fn_stubs_ < 0) fn_stubs_ = target_os_linux && (shared_output || !linked_shared_libs.empty() || !lx_.host_attrs.empty());
+        return fn_stubs_ > 0;
+    }
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);
+        if (fn_stubs_ > 0) {
+            k = u64(id - first_fn_stub);
+            if (k % Program::fn_stub_size) return nullptr;
+            k /= Program::fn_stub_size;
+        }
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;
     }
     usize fid_unit_start_ = 0;
