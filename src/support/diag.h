@@ -114,7 +114,7 @@ enum WarnGroups : u16 {
     X(IncompleteParameter, "incomplete-parameter", WDefault) \
     X(RangeForListDecay, "range-for-list-decay", WDefault) \
     X(IntegerComplex, "integer-complex", WDefault) \
-    X(Musttail, "musttail", WDefault) \
+    X(Musttail, "musttail", WDefault) X(Export, "export", WDefault) \
     X(IncompatiblePointerTypes, "incompatible-pointer-types", WDefault | WAll)
 enum class Warn : u8 {
 #define FTL_WARN_ID(id, name, groups) id,
