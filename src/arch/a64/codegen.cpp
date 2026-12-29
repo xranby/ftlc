@@ -5526,6 +5526,11 @@ void Executable::begin(IR::Module& m) {
         for (const Block* b : m.funcs[k]->blocks) below += 5 * b->insts.size() / 2;
         text_after[m.funcs[k]] = below;
     }
+    if (shared_bare) {
+        add_tls_slot(m);
+        a.ins(ret());
+        return;
+    }
     if (shared_output) {
         add_tls_slot(m);
         a.ins(ldstp(false, false, 3, FP, LR, SP, -16));

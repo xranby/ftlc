@@ -16,6 +16,8 @@ bool read_shared_library(const char* path, StringView image, SharedLib& out);
 
 // Set when writing a shared library, and what it is called to the loader.
 inline bool shared_output = false;
+// Set for one without anything of its own to start: just functions, for a loader that only maps it.
+inline bool shared_bare = false;
 inline String shared_soname;
 // Where the loader is to look for the libraries: before LD_LIBRARY_PATH, or after.
 inline String library_run_path;

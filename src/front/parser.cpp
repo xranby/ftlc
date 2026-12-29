@@ -263,7 +263,7 @@ Program Parser::run() {
             if (f->extern_c || !(cxx() || unit_langs_) || f->c_linkage == 1) continue;
             if (String m = mangle_function(f); !m.empty()) prog_.host_symbols[f] = std::move(m);
         }
-        prog_.roots.push_back(rt("__ftl_shared_fini"));
+        if (!shared_bare) prog_.roots.push_back(rt("__ftl_shared_fini"));
         drain_lazy();
     }
     if constexpr (target_os_linux) bridge_host_layouts();
@@ -279,7 +279,9 @@ Program Parser::run() {
         if ((prog_.host_va_out = runtime_func("__ftl_va_out"))) use(prog_.host_va_out), drain_lazy();
     }
     if (fn_stubs() && !shared_output) prog_.roots.push_back(rt("__ftl_host_begin")), drain_lazy();
-    if (!fn_taken_.empty() || shared_output)
+    if (shared_bare && !fn_taken_.empty()) fatal(func_by_id_[*fn_taken_.begin()]->loc, "with -nostartfiles nothing prepares function pointers: '{}' cannot be made into one",
+                                                interner().name(func_by_id_[*fn_taken_.begin()]->name));
+    if ((!fn_taken_.empty() || shared_output) && !shared_bare)
         if (Func* f = runtime_func("__ftl_host_init")) {
             use(f);
             prog_.roots.push_back(f);

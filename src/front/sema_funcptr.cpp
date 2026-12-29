@@ -393,7 +393,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
     // One that may hold a library's address and that __ftl_fnptr_raw cannot call: see Lowerer::foreign_call.
     if (!wrapper && !sret && fn_stubs()) {
         usize floats = usize(std::ranges::count_if(fty->params, [](const Type* p) { return p->is_float(); }));
-        if (fty->variadic || fty->takes_va_list() || floats > 8 || fty->params.size() - floats > 5) {
+        if (fty->variadic || fty->takes_va_list() || fty->base->kind == TypeKind::Float || floats > 8 || fty->params.size() - floats > 5) {
             const Type* r = fty->base;
             const int kind = !r->is_float() ? 0 : r->size == 8 ? 1 : 2;
             static const char* const names[] = {"__ftl_host_vcall", "__ftl_host_vcall_d", "__ftl_host_vcall_f"};

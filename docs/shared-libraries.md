@@ -79,6 +79,8 @@ variables are not exported.
 - `-Wl,-rpath,DIR` says where the loader is to look for the libraries this one needs, for a program too. `$ORIGIN` is the
   directory it is in itself.
 - Constructors run as it is loaded, destructors as the program ends. It cannot be unloaded.
+- With `-nostartfiles` it is only its functions: no startup, for a loader that does no more than map it, such as a JIT
+  compiler's. Function pointers, `errno`, `malloc` and all else that needs a thread's state are errors then.
 - Its function pointers are in a range of addresses that follows from its name. Should two libraries have the same,
   the second says so as it is loaded and the program ends; `-Wl,-soname` gives it another.
 

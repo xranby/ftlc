@@ -11,6 +11,7 @@
 - Out-of-class member definitions are in their class's scope, so the decl-specifier-seq may name a private
   member of it.
 - A concept is no longer hidden by a same-name class template in an enclosing namespace.
+- `-shared -nostartfiles`: code without any startup, a few kilobytes, for JIT compilers.
 - `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them.
 - Templates: a non-type parameter's type is looked up in the class it is in; `T* volatile*` in one; overloads told apart
   only by an `enable_if` in the result; an explicit instantiation of a member template deduces the arguments left out, and
