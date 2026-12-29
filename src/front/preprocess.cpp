@@ -1090,7 +1090,7 @@ const HeaderInt* find_header_int(StringView name) {
 #endif
         {"FPE_INTDIV", 1}, {"FPE_INTOVF", 2}, {"FPE_FLTDIV", 3}, {"FPE_FLTOVF", 4}, {"FPE_FLTUND", 5},
         {"FPE_FLTRES", 6}, {"FPE_FLTINV", 7}, {"FPE_FLTSUB", 8}, {"SEGV_MAPERR", 1}, {"SEGV_ACCERR", 2},
-        {"BUS_ADRALN", 1}, {"BUS_ADRERR", 2}, {"BUS_OBJERR", 3}, {"ILL_ILLOPC", 1}, {"ILL_ILLOPN", 2},
+        {"BUS_ADRALN", 1}, {"TRAP_BRKPT", 1}, {"TRAP_TRACE", 2}, {"RTLD_DI_LMID", 1}, {"RTLD_DI_LINKMAP", 2}, {"RTLD_DI_ORIGIN", 6}, {"BUS_ADRERR", 2}, {"BUS_OBJERR", 3}, {"ILL_ILLOPC", 1}, {"ILL_ILLOPN", 2},
         {"ILL_ILLADR", 3}, {"ILL_ILLTRP", 4}, {"ILL_PRVOPC", 5}, {"ILL_PRVREG", 6}, {"ILL_COPROC", 7},
         {"ILL_BADSTK", 8}, {"SA_SIGINFO", 4}, {"SA_ONSTACK", 0x08000000}, {"SS_ONSTACK", 1}, {"SS_DISABLE", 2},
         {"SA_RESTART", 0x10000000}, {"SA_NODEFER", 0x40000000},
@@ -1321,6 +1321,8 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
         text("icmp6_data32 icmp6_dataun.icmp6_un_data32\nicmp6_data16 icmp6_dataun.icmp6_un_data16\n"
              "icmp6_data8 icmp6_dataun.icmp6_un_data8\nicmp6_pptr icmp6_data32[0]\nicmp6_mtu icmp6_data32[0]\n"
              "icmp6_id icmp6_data16[0]\nicmp6_seq icmp6_data16[1]\nicmp6_maxdelay icmp6_data16[0]\n");
+    if (target_os_linux && included("sys/param.h")) fn("MIN(a, b) (((a) < (b)) ? (a) : (b))\nMAX(a, b) (((a) > (b)) ? (a) : (b))\n");
+    if (included("utmpx.h")) text("BOOT_TIME 2\nUSER_PROCESS 7\nDEAD_PROCESS 8\n");
     if (included("linux/loop.h"))
         text("LOOP_SET_FD 0x4C00\nLOOP_CLR_FD 0x4C01\nLOOP_SET_STATUS 0x4C02\nLOOP_GET_STATUS 0x4C03\n"
              "LOOP_SET_STATUS64 0x4C04\nLOOP_GET_STATUS64 0x4C05\nLOOP_CHANGE_FD 0x4C06\nLOOP_SET_CAPACITY 0x4C07\n"
@@ -5581,18 +5583,26 @@ struct Preprocessor {
             const Token& t = (*dst)[ns_scanned];
             if (t.kind == Tok::KwNamespace) {
                 const Token* n = ns_scanned + 1 < dst->size() ? &(*dst)[ns_scanned + 1] : nullptr;
-                ns_pending = n && n->kind == Tok::Ident && n->line == t.line ? n->sym : 0, ns_line = t.line;
+                ns_pending = n && n->kind == Tok::Ident && n->line == t.line ? n->sym : 0, ns_line = t.line, ns_next = true;
             } else if (t.kind == Tok::LBrace) {
-                ns_open.push_back(t.line == ns_line ? ns_pending : 0), ns_pending = 0;
+                const bool c_linkage = ns_scanned > 1 && (*dst)[ns_scanned - 1].kind == Tok::StrLit
+                    && (*dst)[ns_scanned - 2].kind == Tok::KwExtern;
+                ns_open.push_back(t.line == ns_line ? ns_pending : ns_next || c_linkage ? 0 : in_body), ns_pending = 0, ns_next = false;
             } else if (t.kind == Tok::RBrace && !ns_open.empty()) {
                 ns_open.pop_back();
             }
         }
         Vec<u32> ctx;
-        for (u32 n : ns_open)
+        for (u32 n : ns_open) {
+            // What is included within a class or a function is a part of that, and never the same as elsewhere.
+            if (n == in_body) return {in_body, ++bodies};
             if (n) ctx.push_back(n);
+        }
         return ctx;
     }
+    static constexpr u32 in_body = ~0u;
+    u32 bodies = 0;
+    bool ns_next = false;
     UnorderedMap<u32, Vec<u32>> plain_in, shadowed;
     Vec<u32> plain_seen;
     UnorderedSet<u32> shadows;

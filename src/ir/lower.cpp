@@ -1053,13 +1053,14 @@ class Lowerer {
             kinds = &it->second;
         }
         Inst* id = c->ops[d->fp_id];
-        const i64 end = first_fn_stub + i64(prog_.fn_stubs.size()) * Program::fn_stub_size;
+        const i64 own = i64(prog_.fn_stubs.size()) * Program::fn_stub_size;
         Block *theirs = new_block(), *ours = new_block();
         foreign_done_ = new_block();
         Inst* result = rt->kind == TypeKind::Void ? nullptr : new_alloca(8, 8);
         const usize most = fixed + (kinds ? kinds->size() : 0);
         Inst *in = new_alloca(64, 16), *fl = new_alloca(64, 16), *st = new_alloca(u32(max<usize>(most, 1) * 8), 16);
-        cond_br(emit(Op::Uge, Ty::I32, {id, iconst(end, Ty::I64)}), theirs, ours);
+        // Another library's stubs may be below this one's as well as above.
+        cond_br(emit(Op::Uge, Ty::I32, {emit(Op::Sub, Ty::I64, {id, iconst(first_fn_stub, Ty::I64)}), iconst(own, Ty::I64)}), theirs, ours);
         set_block(theirs);
         constexpr usize int_regs = arch_info.arch == Arch::A64 ? 8 : 6;
         usize ni = 0, nf = 0, ns = 0;

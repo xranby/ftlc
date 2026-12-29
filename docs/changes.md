@@ -13,7 +13,16 @@
 - Out-of-class member definitions are in their class's scope, so the decl-specifier-seq may name a private
   member of it.
 - A concept is no longer hidden by a same-name class template in an enclosing namespace.
-- `-Wl,-rpath` for programs and libraries that load others, on Linux.
+- `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them.
+- Templates: a non-type parameter's type is looked up in the class it is in; `T* volatile*` in one; overloads told apart
+  only by an `enable_if` in the result; an explicit instantiation of a member template deduces the arguments left out, and
+  picks the overload; a member class template of a nested class can be defined outside; and a parameter named like a
+  variable outside is still a parameter.
+- A class's own types hide a value of the same name from a base.
+- Before C++20, `==` does not try its operands the other way around.
+- Several files at once: a header included within a class, and C++ files together with C files whose templates are
+  defined in another file.
+- `<utmpx.h>`, the `Elf32_` types, `struct _libc_fpstate`, `TRAP_BRKPT`, `MIN` and `MAX` of `<sys/param.h>`.
 - `mount`, `umount` and `umount2`, and `<linux/loop.h>`, on Linux.
 - `<netinet/ip.h>`, `<netinet/ip_icmp.h>`, `<netinet/icmp6.h>`, the source-specific multicast structs and options,
   `P_tmpdir`, `__xpg_strerror_r`, `_SC_IOV_MAX` and `BLKGETSIZE64`.

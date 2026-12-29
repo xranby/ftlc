@@ -3108,6 +3108,7 @@ Expr* Parser::floatn_call(StringView name, SrcLoc loc) {
 }
 
 Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
+    if (shared_output) [[unlikely]] f = system_memory(f, loc);
     if (fold_wide() && !cxx() && f->c_runtime && !rt_folding_ && !in_runtime() && !unevaluated())
         if (Expr* e = rt_fold(f, args, loc)) return e;
     if (f->attrs & FnAttr::Deprecated) warn_deprecated_call(f, loc);
@@ -4961,6 +4962,8 @@ int Parser::comparison_pick(ExprKind op, Expr* l, Expr* r, SrcLoc loc, Expr** bu
         if (t == 1 || t == -1) return t > 0;
         return (i % 3 == 0) != (j % 3 == 0) ? i % 3 == 0 : i % 3 == 1 && j % 3 == 2;
     };
+    // Before C++20 there was only the operator as written.
+    if (fs[0] && !fs[3] && fs[0] != deleted && !implicit[0] && !cmp3 && !fs[0]->runtime && diag_cxx_std() < 2020) return done(0);
     for (int i = 0; i < 6; ++i) {
         bool best = fs[i] != nullptr;
         for (int j = 0; j < 6 && best; ++j) best = j == i || !fs[j] || better(i, j);

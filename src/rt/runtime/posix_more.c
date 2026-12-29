@@ -931,15 +931,86 @@ void syslog(int pri, const char* f, ...) {
 }
 typedef struct { const char* dli_fname; void* dli_fbase; const char* dli_sname; void* dli_saddr; } Dl_info;
 static int __ftl_dl_failed;
-void* dlopen(const char* file, int mode) { return __ftl_dl_failed = 1, (void*)0; }
-void* dlsym(void* handle, const char* name) { return __ftl_dl_failed = 1, (void*)0; }
-int dlclose(void* handle) { return __ftl_dl_failed = 1, -1; }
+// In a program with shared libraries, or in one, these are the system's.
+static long __ftl_dl(int k, long a, long b, long c) {
+#if defined(__linux__)
+  if (__builtin_ftl_with_libraries() && __ftl_host_pthread[k]) return __ftl_host_call(a, b, c, 0, __ftl_host_pthread[k]);
+#endif
+  __ftl_dl_failed = 1;
+  return k == 22 || k == 25 ? -1 : 0;
+}
+void* dlopen(const char* file, int mode) { return (void*)__ftl_dl(20, (long)file, mode, 0); }
+#if defined(__linux__)
+int pthread_setname_np(pthread_t t, const char* name);
+int pthread_getname_np(pthread_t t, char* buf, unsigned long size);
+int pthread_getcpuclockid(pthread_t t, int* clk);
+int pthread_condattr_setclock(pthread_condattr_t* a, int c);
+#endif
+void* dlsym(void* handle, const char* name) {
+#if defined(__linux__)
+  // Those that take a type of ftlc's own cannot be the system's, nor sigaction, of which ftlc keeps the handlers.
+  if (__builtin_ftl_with_libraries() && !handle) {
+    if (!strcmp(name, "sigaction")) return (void*)sigaction;
+    if (!strcmp(name, "pthread_setname_np")) return (void*)pthread_setname_np;
+    if (!strcmp(name, "pthread_getname_np")) return (void*)pthread_getname_np;
+    if (!strcmp(name, "pthread_getcpuclockid")) return (void*)pthread_getcpuclockid;
+    if (!strcmp(name, "pthread_condattr_setclock")) return (void*)pthread_condattr_setclock;
+  }
+#endif
+  return (void*)__ftl_dl(21, (long)handle, (long)name, 0);
+}
+void* dlvsym(void* handle, const char* name, const char* version) { return (void*)__ftl_dl(26, (long)handle, (long)name, (long)version); }
+int dlclose(void* handle) { return (int)__ftl_dl(22, (long)handle, 0, 0); }
+int dlinfo(void* handle, int request, void* arg) { return (int)__ftl_dl(25, (long)handle, request, (long)arg); }
 char* dlerror(void) {
+#if defined(__linux__)
+  if (__builtin_ftl_with_libraries() && __ftl_host_pthread[23]) return (char*)__ftl_host_call(0, 0, 0, 0, __ftl_host_pthread[23]);
+#endif
   int failed = __ftl_dl_failed;
   __ftl_dl_failed = 0;
   return failed ? "FTLC does not support dynamic loading" : 0;
 }
-int dladdr(const void* addr, Dl_info* info) { return 0; }
+#if defined(__linux__)
+long __ftl_host_code(long at);
+#endif
+int dladdr(const void* addr, Dl_info* info) {
+#if defined(__linux__)
+  if (__builtin_ftl_with_libraries() && __ftl_host_pthread[24]) return (int)__ftl_host_call(__ftl_host_code((long)addr), (long)info, 0, 0, __ftl_host_pthread[24]);
+#endif
+  return 0;
+}
+#if defined(__linux__)
+// Whether the system's dl_iterate_phdr was called, with its result in *r.
+int __ftl_host_phdrs(long callback, void* data, int* r) {
+  if (!__builtin_ftl_with_libraries() || !__ftl_host_pthread[27]) return 0;
+  *r = (int)__ftl_host_call(callback, (long)data, 0, 0, __ftl_host_pthread[27]);
+  return 1;
+}
+struct __ftl_ut_exit { short e_termination, e_exit; };
+struct __ftl_ut_tv { int tv_sec, tv_usec; };
+struct utmpx {
+  short ut_type;
+  int ut_pid;
+  char ut_line[32], ut_id[4], ut_user[32], ut_host[256];
+  struct __ftl_ut_exit ut_exit;
+  int ut_session;
+  struct __ftl_ut_tv ut_tv;
+  int ut_addr_v6[4];
+  char __reserved[20];
+};
+static int __ftl_utmp_fd;
+static struct utmpx __ftl_utmp;
+void endutxent(void) {
+  if (__ftl_utmp_fd > 0) close(__ftl_utmp_fd - 1);
+  __ftl_utmp_fd = 0;
+}
+void setutxent(void) { endutxent(); }
+struct utmpx* getutxent(void) {
+  if (!__ftl_utmp_fd) __ftl_utmp_fd = open("/var/run/utmp", 0x80000) + 1;
+  if (!__ftl_utmp_fd || read(__ftl_utmp_fd - 1, &__ftl_utmp, sizeof __ftl_utmp) != sizeof __ftl_utmp) return 0;
+  return &__ftl_utmp;
+}
+#endif
 #if !defined(__x86_64__)
 void* memset(void* d, int c, unsigned long n) {
   unsigned char* p = (unsigned char*)d;

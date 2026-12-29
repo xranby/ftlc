@@ -708,9 +708,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     Vec<Pair<Func*, LazyBody*>> decl_only_insts_;
     Vec<Pair<Func*, usize>> decl_only_members_;
     bool program_end_ = false;
+    bool cxx_group_end_ = false;
     bool ref_images_ = false;
     bool unit_sees(usize at) const {
-        return !tu_main_lines_ || program_end_ || !cxx() || at < user_start_ || in_runtime() || copied_from(at) >= tu_start_
+        return !tu_main_lines_ || program_end_ || cxx_group_end_ || !cxx() || at < user_start_ || in_runtime() || copied_from(at) >= tu_start_
             || unit_has_read_of(toks_[at].line);
     }
     Vec<Pair<usize, usize>> copies_;
@@ -947,7 +948,9 @@ class Parser : TokenCursor, ParseState, SoftState {
     HostLayout host_layout(const Type* t, bool c_linkage, int depth = 0);
     Func* host_bridge(Func* f, bool out);
     void bridge_host_layouts();
-    void use_system_memory();
+    // What the author's code in a shared library calls for f, if that hands out memory that others may free.
+    Func* system_memory(Func* f, SrcLoc loc);
+    UnorderedMap<Func*, Func*> system_memory_;
     i32 host_bridges_ = 0;
     Vec<Func*> shared_exports_;
     UnorderedMap<String, Var*> typeids_;
