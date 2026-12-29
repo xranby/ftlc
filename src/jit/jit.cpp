@@ -357,7 +357,7 @@ struct Decoder {
 void place(Module& m, Decoder& d, const Backend::CodegenOptions& co, FtlcJitCode* out) {
     using namespace Backend;
     Image img;
-    img.mod = &m, img.optimize = true, img.link.pie = true;
+    img.mod = &m, img.optimize = co.optimize, img.link.pie = true;
     for (Function* g : m.funcs)
         if (g->code) img.append(g, *static_cast<FuncCode*>(g->code));
     Vec<u8> a(img.a.code.data(), img.a.code.data() + img.a.code.size());
@@ -429,7 +429,7 @@ void place(Module& m, Decoder& d, const Backend::CodegenOptions& co, FtlcJitCode
     if (!moves.empty()) std::memcpy(out->moves, moves.data(), moves.size() * sizeof(unsigned));
 }
 
-void compile(const FtlcJitIns* ins, long count, u64 isa, FtlcJitCode* out) {
+void compile(const FtlcJitIns* ins, long count, u64 isa, int level, FtlcJitCode* out) {
     Module m;
     Decoder d{m, ins, count};
     Backend::CodegenOptions co;
@@ -451,16 +451,16 @@ void compile(const FtlcJitIns* ins, long count, u64 isa, FtlcJitCode* out) {
     m.avx2 = isa & Avx2, m.fma = isa & Fma, m.popcnt = isa & Popcnt, m.isa = isa;
     popcnt_insn = true;
     m.host_exports.push_back({d.root, String("java")});
-    co.optimize = true, co.isa = isa, co.cxx = false, co.pie = true;
+    co.optimize = level > 0, co.isa = isa, co.cxx = false, co.pie = true;
     Backend::Executable exe(co);
-    optimize(m, 3, &exe);
+    optimize(m, level, &exe);
     place(m, d, co, out);
 }
 
 }  // namespace
 }  // namespace Ftl
 
-extern "C" __attribute__((visibility("default"))) int ftlc_jit_compile(const FtlcJitIns* ins, long count, int avx2, FtlcJitCode* out) {
+extern "C" __attribute__((visibility("default"))) int ftlc_jit_compile(const FtlcJitIns* ins, long count, int avx2, int level, FtlcJitCode* out) {
     using namespace Ftl;
     *out = {};
     JitArena memory;
@@ -471,7 +471,7 @@ extern "C" __attribute__((visibility("default"))) int ftlc_jit_compile(const Ftl
     in_job = true;
     if (!setjmp(failed)) {
         worker_fatal_jmp = &failed;
-        compile(ins, count, avx2 ? modern_isa : u64(Popcnt), out);
+        compile(ins, count, avx2 ? modern_isa : u64(Popcnt), level <= 0 ? 0 : level < 3 ? 1 : 3, out);
     } else {
         std::free(out->code), std::free(out->moves);
         *out = {};
