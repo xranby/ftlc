@@ -16,6 +16,9 @@
 - `libftlcjit.so`: the optimizer and code generator as a library for programs that make code while they run, which give it
   instructions and get machine code in memory. See [the header](../src/jit/jit.h) and [building it](build.md#the-jit-library).
 - `-fvisibility=hidden` exports only what is declared `visibility("default")`.
+- `*(T**)&member = x` may write a const member, as with other compilers.
+- C++ and C files together: a header's static function no longer hides the inline ones it overloads in the second file on.
+- The C++ overloads of `<math.h>` and the like are there also if a header is included by a macro's name.
 - A shared library with a pointer at an unaligned address, or a thread-local one that starts as an address, loads.
 - `-shared -nostartfiles`: code without any startup, a few kilobytes, for JIT compilers.
 - `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them.
