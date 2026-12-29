@@ -67,12 +67,17 @@ ftlc -shared -O3 -o libname.so a.c b.cpp      # also from .o files, with -Wl,-so
 makes a library for x86-64 or arm64 Linux that any program can link with or load, whatever compiled it. It exports every
 function with external linkage; `visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
 names, and one with a `std::string` or `std::vector` takes that of libstdc++. What cannot be called from outside is left out
-with a `-Wexport` warning: variadic functions, and those with another type that only FTLC lays out so. Member
-functions, templates and variables are not exported.
+with a `-Wexport` warning: a function with another type that only FTLC lays out so. Member functions, templates and
+variables are not exported.
 
-- It has FTLC's own C and C++ runtime in it, with its own `errno` and `stdout`. Its own calls of `malloc`, `free`,
-  `strdup`, `getline`, `exit` and the like are the system's, so memory can be passed on and freed by others. A `FILE*`
-  cannot be passed on.
+- It has FTLC's own C and C++ runtime in it, with its own `stdout`. Its own calls of `malloc`, `free`, `strdup`,
+  `getline`, `exit` and the like are the system's, so memory can be passed on and freed by others. A `FILE*` cannot be
+  passed on.
+- `errno`, `environ` and the locale are those of the process: `setlocale` and `nl_langinfo` ask the system's C library.
+  FTLC's functions use of the locale only whether text is UTF-8, so numbers, dates and the texts of `strerror` are as in
+  the C locale.
+- `-Wl,-rpath,DIR` says where the loader is to look for the libraries this one needs, for a program too. `$ORIGIN` is the
+  directory it is in itself.
 - Constructors run as it is loaded, destructors as the program ends. It cannot be unloaded.
 - Its function pointers are in a range of addresses that follows from its name. Should two libraries have the same,
   the second says so as it is loaded and the program ends; `-Wl,-soname` gives it another.
@@ -98,6 +103,11 @@ that FTLC makes at startup, from `0x10000` up, and that leads to an entry with t
 system does not allow memory there (`vm.mmap_min_addr` is above 65536), the program says so and exits. Such a
 program also counts as having threads from the start, so its `malloc` and `stdio` take locks.
 
+A callback can be variadic or take a `va_list`. In a program that loads a library, a `va_list` may be one of the system's,
+which `va_arg` tells apart; that makes `va_arg` slower there.
+
+`errno` is the C library's in such a program, so it can be read after a call to a library.
+
 The library has to be installed where the loader finds it, on the machine that runs the program — the
 executable is no longer self-contained.
 
@@ -108,12 +118,14 @@ executable is no longer self-contained.
   bases, a vector register of more than 16 bytes and, on x86-64, a struct in memory aligned to more than 16. In a call
   that is an error. Other structs, `__int128`, vector registers and classes with a copy constructor or destructor are
   passed by the system's convention.
-- **A callback cannot be variadic.** If a library calls one that is, or that has a type from the list above, the program
-  stops with an illegal instruction.
+- **A callback cannot have a type from that list.** If a library calls one that has, the program stops with an illegal
+  instruction.
+- **`va_arg` cannot read a struct** that a library passed among variable arguments: the program says so and stops. Numbers,
+  pointers, `long double` and `__int128` work. More than 1023 words of arguments on the stack are not supported.
 - **An exception cannot leave a callback:** the library's code in between would not see it. The program ends as for one
   that is not caught.
 - **A variadic function** of a library can be called by name or through a pointer that came from the library, with numbers
-  and pointers for its variable arguments.
+  and pointers for its variable arguments. A `va_list` can be passed to either.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.

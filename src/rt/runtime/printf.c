@@ -54,7 +54,22 @@ static char* __ftl_pos_arg(const char* p, char* base, const char** f) {
   }
   return base + off;
 }
+void __ftl_va_flat(const char* f, char* ap, long* out, int n, int scan);
+void __ftl_vformat_out(const char* f, char* ap);
+#if defined(__linux__)
+__attribute__((noinline)) static void __ftl_vformat_host(const char* f, char* ap) {
+  long flat[256];
+  __ftl_va_flat(f, ap, flat, 128, 0);
+  __ftl_vformat_out(f, (char*)flat);
+}
+#endif
 void __ftl_vformat_out(const char* f, char* ap) {
+#if defined(__linux__)
+  if (__builtin_ftl_with_libraries() && (long)ap < 0) {
+    __ftl_vformat_host(f, ap);
+    return;
+  }
+#endif
   __ftl_fmt_fail = 0;
   const char* f0 = f;
   char *base = ap, *seq = 0;

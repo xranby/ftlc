@@ -3831,6 +3831,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         return comma(comma(h, p), assign(var_ref(exc_active_, loc), int_lit(0, int_type, loc)));
     }
     if (nullary("__builtin_ftl_x87_ld")) return int_lit(x87_long_double ? 1 : 0, int_type, loc);
+    if (nullary("__builtin_ftl_with_libraries")) return int_lit(fn_stubs() ? 1 : 0, int_type, loc);
+    if (nullary("__builtin_ftl_shared")) return int_lit(shared_output ? 1 : 0, int_type, loc);
     if (nullary("__builtin_ftl_isa")) return int_lit(i64(target_isa_bits), long_type, loc);
     if (name == "va_start" || name == "__builtin_va_start") {
         next();
@@ -3867,8 +3869,17 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         i64 step = two ? 16 : 8;
         if (!cxx() && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
-        Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
-        Expr* p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
+        Expr* p;
+        if (fn_stubs()) {
+            // It may be a va_list of the system's: see __ftl_va_host.
+            const bool ld = t->kind == TypeKind::Double && t->alt == 1;
+            const int kind = is_i128(t) ? 2 : ld ? 6 : t->is_float() ? 1 : t->is_scalar() ? 0 : !two ? 5
+                : is_ld(t) && arch_info.arch == Arch::X64 ? 3 : 4;
+            p = call(rt("__ftl_va_next"), {cast(addr_of(ap), ptr(ptr(char_type))), int_lit(kind, int_type), int_lit(step, long_type)}, loc);
+        } else {
+            Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
+            p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
+        }
         if (t->is_float() && t->size == 4) return cast(pun(deref(cast(p, ptr(double_type)), loc)), t);
         if (two) {
             Var* tmp = new_temp(t, loc);

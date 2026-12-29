@@ -1131,7 +1131,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"ST_NODIRATIME", 0x800}, {"ST_NOEXEC", 8}, {"ST_RELATIME", 0x1000}, {"ST_SYNCHRONOUS", 0x10},
         {"TIMER_ABSTIME", 1},
 #if defined(FTL_OS_LINUX)
-        {"ICMP_MINLEN", 8}, {"SPLICE_F_MOVE", 1}, {"SPLICE_F_NONBLOCK", 2}, {"SPLICE_F_MORE", 4}, {"SPLICE_F_GIFT", 8},
+        {"ICMP_MINLEN", 8}, {"ICMP_ECHOREPLY", 0}, {"ICMP_DEST_UNREACH", 3}, {"ICMP_UNREACH", 3}, {"ICMP_ECHO", 8}, {"ICMP_TIME_EXCEEDED", 11}, {"ICMP_TIMXCEED", 11}, {"ICMP6_DST_UNREACH", 1}, {"ICMP6_TIME_EXCEEDED", 3}, {"ICMP6_ECHO_REQUEST", 128}, {"ICMP6_ECHO_REPLY", 129}, {"ICMP6_FILTER", 1}, {"IPV6_CHECKSUM", 7}, {"IPPROTO_ICMPV6", 58}, {"IP_ADD_SOURCE_MEMBERSHIP", 39}, {"IP_DROP_SOURCE_MEMBERSHIP", 40}, {"IP_BLOCK_SOURCE", 38}, {"IP_UNBLOCK_SOURCE", 37}, {"MCAST_JOIN_GROUP", 42}, {"MCAST_BLOCK_SOURCE", 43}, {"MCAST_UNBLOCK_SOURCE", 44}, {"MCAST_LEAVE_GROUP", 45}, {"MCAST_JOIN_SOURCE_GROUP", 46}, {"MCAST_LEAVE_SOURCE_GROUP", 47}, {"BLKGETSIZE64", 2148012658}, {"_SC_IOV_MAX", 60}, {"SPLICE_F_MOVE", 1}, {"SPLICE_F_NONBLOCK", 2}, {"SPLICE_F_MORE", 4}, {"SPLICE_F_GIFT", 8},
 #endif
 #if !defined(FTL_OS_WASI)
         {"CLOSE_RANGE_UNSHARE", 2}, {"CLOSE_RANGE_CLOEXEC", 4},
@@ -1311,6 +1311,16 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
            "htole32(x) ((unsigned int)(x))\nle32toh(x) ((unsigned int)(x))\nhtobe64(x) __builtin_bswap64(x)\n"
            "be64toh(x) __builtin_bswap64(x)\nhtole64(x) ((unsigned long)(x))\nle64toh(x) ((unsigned long)(x))\n");
     if (included("link.h")) fn("ElfW(t) Elf64_##t\n");
+    if (target_os_linux && (included("stdio.h") || included("cstdio"))) text("P_tmpdir \"/tmp\"\n");
+    if (included("netinet/ip_icmp.h"))
+        text("icmp_pptr icmp_hun.ih_pptr\nicmp_gwaddr icmp_hun.ih_gwaddr\nicmp_id icmp_hun.ih_idseq.icd_id\n"
+             "icmp_seq icmp_hun.ih_idseq.icd_seq\nicmp_void icmp_hun.ih_void\nicmp_otime icmp_dun.id_ts.its_otime\n"
+             "icmp_rtime icmp_dun.id_ts.its_rtime\nicmp_ttime icmp_dun.id_ts.its_ttime\nicmp_ip icmp_dun.id_ip.idi_ip\n"
+             "icmp_mask icmp_dun.id_mask\nicmp_data icmp_dun.id_data\n");
+    if (included("netinet/icmp6.h"))
+        text("icmp6_data32 icmp6_dataun.icmp6_un_data32\nicmp6_data16 icmp6_dataun.icmp6_un_data16\n"
+             "icmp6_data8 icmp6_dataun.icmp6_un_data8\nicmp6_pptr icmp6_data32[0]\nicmp6_mtu icmp6_data32[0]\n"
+             "icmp6_id icmp6_data16[0]\nicmp6_seq icmp6_data16[1]\nicmp6_maxdelay icmp6_data16[0]\n");
     if (included("linux/loop.h"))
         text("LOOP_SET_FD 0x4C00\nLOOP_CLR_FD 0x4C01\nLOOP_SET_STATUS 0x4C02\nLOOP_GET_STATUS 0x4C03\n"
              "LOOP_SET_STATUS64 0x4C04\nLOOP_GET_STATUS64 0x4C05\nLOOP_CHANGE_FD 0x4C06\nLOOP_SET_CAPACITY 0x4C07\n"

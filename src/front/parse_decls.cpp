@@ -6554,6 +6554,14 @@ void Parser::top_level() {
                 else if (n == "char32_t") ty = char32_type;
                 else if (n == "wchar_t") ty = wchar_type;
             }
+            if (target_os_linux && in_runtime() && ty->is_ptr()) [[unlikely]]
+                if (StringView n = interner().name(name); n == "va_list" || n == "__builtin_va_list") {
+                    Type* t = arena().make<Type>();
+                    *t = *ty;
+                    t->ptr_cache = t->unq = t->quals = nullptr;
+                    t->va_list = true;
+                    ty = t;
+                }
             declare(name, EntryKind::Type, typedef_type(ty), c_decl_const_ ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             bool cv = ty->fn_const || (cxx() && last_vol_qual_);
