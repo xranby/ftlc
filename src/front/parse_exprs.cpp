@@ -3858,7 +3858,7 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
             Vec<Func*>& cands = cand_buf.v;
             collect_methods(cur_class_, id.sym, cands);
             Vec<TemplateDef*> tds;
-            static_member_templates(cur_class_, id.sym, tds);
+            lazy_named(cur_class_->sd, id.sym), static_member_templates(cur_class_, id.sym, tds);
             if (Expr* r = static_fn_ref(cands, tds, loc)) return r;
         }
     }
@@ -3901,7 +3901,7 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         for (Type* c = init_class_ ? init_class_ : enclosing_class(cur_class_ ? cur_class_ : friend_class_); c;
              c = enclosing_class(c)) {
             Vec<TemplateDef*> tds;
-            static_member_templates(c, id.sym, tds);
+            lazy_named(c->sd, id.sym), static_member_templates(c, id.sym, tds);
             if (!tds.empty() && peek(1).kind == Tok::Lt) {
                 usize at = pos_;
                 next();
@@ -3927,7 +3927,7 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
     if (body_class_ && !cur_class_ && !qualified && outer_name && peek(1).kind == Tok::Lt)
         for (Type* c = body_class_; c; c = c->sd->outer) {
             Vec<TemplateDef*> tds;
-            static_member_templates(c, id.sym, tds);
+            lazy_named(c->sd, id.sym), static_member_templates(c, id.sym, tds);
             if (tds.empty()) continue;
             usize at = pos_;
             next();

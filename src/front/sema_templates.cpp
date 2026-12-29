@@ -512,11 +512,7 @@ TemplateDef* Parser::parse_template_header() {
                         break;
                     }
             }
-#if FTLC_CUDA
             while (accept(Tok::Star) || accept(Tok::Amp) || accept(Tok::KwConst) || accept(Tok::KwVolatile)) {}
-#else
-            while (accept(Tok::Star) || accept(Tok::Amp) || accept(Tok::KwConst)) {}
-#endif
             auto colons_after = [&](usize j) -> usize {
                 usize a = j + 1, e = peek(a).kind == Tok::Lt ? angle_end(pos_ + a) : pos_ + a;
                 return e && peek(e - pos_).kind == Tok::ColonColon ? e - pos_ : 0;
@@ -526,11 +522,7 @@ TemplateDef* Parser::parse_template_header() {
                 for (usize a; peek(j).kind == Tok::Ident && (a = colons_after(j));) j = a + 1;
                 if (j && peek(j - 1).kind == Tok::ColonColon && peek(j).kind == Tok::Star) pos_ += j;
             }
-#if FTLC_CUDA
             while (accept(Tok::Star) || accept(Tok::Amp) || accept(Tok::KwConst) || accept(Tok::KwVolatile)) {}
-#else
-            while (accept(Tok::Star) || accept(Tok::Amp) || accept(Tok::KwConst)) {}
-#endif
             p.is_type = false;
             if (accept(Tok::Ellipsis)) p.is_pack = pack_types_ = true;
             auto suffixes = [&] {
@@ -2886,8 +2878,15 @@ void Parser::template_decl(TemplateDef* pre) {
         if (const Entry* e = qn == qual_none ? lookup(peek(qe).sym) : lookup_q(qn, peek(qe).sym);
             e && e->kind == EntryKind::Type && static_cast<Type*>(e->p)->is_struct()) {
             usize j = pos_ + qe + 1;
+            Type* cls = static_cast<Type*>(e->p);
+            // On through the classes within it: O::P::Name.
+            while (toks_[j + 1].kind == Tok::Ident && toks_[j + 2].kind == Tok::ColonColon && toks_[j + 3].kind == Tok::Ident
+                   && cls->sd) {
+                Type* in = cls->sd->nested_named(toks_[j + 1].sym);
+                if (!in || !in->is_struct() || !in->sd) break;
+                cls = in, j += 2;
+            }
             if (class_body_after(j)) {
-                Type* cls = static_cast<Type*>(e->p);
                 td->is_class = true;
                 td->name = toks_[j + 1].sym;
                 td->pos = j;
@@ -11211,13 +11210,10 @@ void Parser::head_tokens(const TemplateDef* td, u32 name, Vec<const Token*>& out
         }
         if (tk == Tok::Ident && !tparam(j)) {
             usize q = toks_[j + 1].kind == Tok::Lt ? angle_end(j + 1) : j + 1;
-#if FTLC_CUDA
-            bool own_args = false;
-            for (usize i = j + 2; i < q; ++i) own_args |= toks_[i].kind == Tok::Ident && tparam(i);
-            if (q && q < nm && toks_[q].kind == Tok::ColonColon && !own_args) {
-#else
-            if (q && q < nm && toks_[q].kind == Tok::ColonColon) {
-#endif
+            // One that depends on the parameters may be all that tells two overloads apart, as in enable_if.
+            bool dep = false;
+            for (usize a = j + 1; a < q && !dep; ++a) dep = toks_[a].kind == Tok::Ident && tparam(a);
+            if (q && q < nm && toks_[q].kind == Tok::ColonColon && !dep) {
                 j = q;
                 continue;
             }
@@ -11828,6 +11824,7 @@ void Parser::parse_lazy(Func* f) {
         u32 v;
         ~KeepCount() { c = v; }
     } keep{not_noexcept_, not_noexcept_};
+    Override unqualified(qualified_call_, false);  // the call that asked for f may be x->Base::f()
     u32 sv_decltype = exchange(decltype_depth_, 0);
     bool sv_check = exchange(no_exc_check_, false);
     bool sv_sfinae = exchange(sfinae_, false);

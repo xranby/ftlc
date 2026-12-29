@@ -380,7 +380,7 @@ void __ftl_thread_exit(void* r) {
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[20]) {
+  if (__ftl_host_pthread[29]) {
     unsigned long all = ~0UL;
     __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
     long sp = ((long*)t)[-1];
@@ -422,7 +422,8 @@ long __ftl_clone(long flags, char* stack, int* ptid, int* ctid, char* tls, struc
 // Apart from what calls __ftl_host_block, as are others below: the address of a thread-local may be computed as early as
 // the function starts, and is not known before that.
 __attribute__((noinline)) static void __ftl_host_run(struct __ftl_thread* t, long sp);
-void __ftl_host_main(struct __ftl_thread* t, long sp) {
+// Not inlined into __ftl_host_start, whose body the code generators replace.
+__attribute__((noinline)) void __ftl_host_main(struct __ftl_thread* t, long sp) {
   if (__ftl_in_shared) __ftl_host_block(0);
   __ftl_host_run(t, sp);
 }
@@ -541,6 +542,7 @@ __attribute__((noinline)) static void __ftl_host_attach(void) {
 }
 static void __ftl_host_attached(struct __ftl_thread* t) {
   __ftl_errno_bind();
+  ((long*)t)[-2] = __ftl_host_call(0, 0, 0, 0, __ftl_host_pthread[28]);
   t->detached = 1;
   t->tid = __ftl_tid = (int)__builtin_syscall(__FTL_NR_gettid);
   __ftl_self_thread = t;
@@ -559,6 +561,13 @@ __attribute__((noinline)) static void __ftl_host_ready(void);
 __attribute__((noinline)) void __ftl_host_init(void) {
   if (__ftl_in_shared) __ftl_host_enter();
   __ftl_host_ready();
+}
+// The code a function pointer of this program or library leads to, or something else in it if a library cannot call that.
+long __ftl_host_code(long at) {
+  long k = (at - (__ftl_in_shared ? __ftl_host_callbacks_at : 0x10000)) / 16;
+  if (k < 0 || k >= __ftl_host_callbacks_n) return at;
+  long to = ((volatile long*)__ftl_host_callbacks)[k];
+  return to ? to : (long)&__ftl_host_callbacks_n;
 }
 static void __ftl_host_ready(void) {
   __ftl_host_known = 1;
@@ -778,7 +787,7 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[20]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+  if (__ftl_host_pthread[29]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
 #endif
   if (__builtin_ftl_glibc_bridge()) return __builtin_ftl_glibc_bridge_create(fn, arg, stack, out, top);
   long align = __ftl_tls_info[3];

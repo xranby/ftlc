@@ -42,7 +42,8 @@ constexpr StringView host_pthread_names[] = {
     "pthread_create", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate",
     "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific",
     "malloc", "free", "realloc", "memalign", "exit", "getauxval", "__cxa_atexit",
-    "setlocale", "nl_langinfo", "environ", "__errno_location"};
+    "setlocale", "nl_langinfo", "environ", "__errno_location",
+    "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "dlinfo", "dlvsym", "dl_iterate_phdr", "pthread_self"};
 
 struct Imports {
     struct One {

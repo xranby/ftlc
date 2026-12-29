@@ -6644,6 +6644,27 @@ void Parser::top_level() {
             };
 #else
             usize at = pos_;
+            // The instance whose remaining arguments follow from the parameters written: template void f<1>(int).
+            auto deduced = [&](TemplateDef* td, usize j) {
+                pos_ = j + 1;
+                Vec<TArg> given = parse_template_arg_list(td);
+                pos_ = at + 1;
+                DeclSpec ds = decl_spec();
+                ThinVec<Type*> pts;
+                pos_ = angle_end(j + 1);
+                if (!is(Tok::LParen)) ++pos_;
+                expect(Tok::LParen);
+                if (!is(Tok::RParen) && !(is(Tok::KwVoid) && peek(1).kind == Tok::RParen))
+                    for (pts.push_back(param_type()); accept(Tok::Comma);) pts.push_back(param_type());
+                Type* ty = func(ds.ty, std::move(pts), false);
+                deduce_spec_rest(td, given, ty);
+                Func* f = given.size() == td->params.size() && !any_dependent(given)
+                    ? instantiate_func(td, template_args(td, given)) : nullptr;
+                if (!f || !same_visible_params(f, ty))
+                    fatal(toks_[j].loc(), "explicit instantiation of '{}' does not match any declaration",
+                          String(interner().name(td->name)));
+                return f;
+            };
             TemplateDef* overloaded = nullptr;
             Vec<TArg> overloaded_args;
             usize ov_end = 0;
@@ -6664,8 +6685,19 @@ void Parser::top_level() {
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
                         TemplateDef* mt = nullptr;
                         lazy_named(c->sd, toks_[j].sym);
+                        Vec<TemplateDef*> named;
                         for (TemplateDef* m : c->sd->member_templates)
-                            if (m->name == toks_[j].sym && !m->is_class) mt = mt ? nullptr : m;
+                            if (m->name == toks_[j].sym && !m->is_class) named.push_back(m);
+                        if (named.size() > 1) {
+                            Func* pick = nullptr;
+                            for (TemplateDef* m : named)
+                                if ((!m->fwd_decl || m->def) && !pick) softly([&] { return (pick = deduced(m, j)) != nullptr; });
+                            if (pick) define(pick), made = true;
+                            pos_ = at;
+                            while (!is(Tok::Semi) && !is(Tok::Eof)) next();
+                            break;
+                        }
+                        if (named.size() == 1) mt = named[0];
                         if (!mt) break;
 #endif
                         pos_ = j + 1;
@@ -6678,7 +6710,13 @@ void Parser::top_level() {
                             softly([&] { return (f = instance_by_params(mt, j + 1)) != nullptr; });
                         if (f) instance(f), made = true;
 #else
-                        Vec<TArg> args = template_args(mt, parse_template_arg_list(mt));
+                        Vec<TArg> args;
+                        if (!softly([&] { return args = template_args(mt, parse_template_arg_list(mt)), true; })) {
+                            define(deduced(mt, j)), made = true;
+                            pos_ = at;
+                            while (!is(Tok::Semi) && !is(Tok::Eof)) next();
+                            break;
+                        }
                         if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mt, args)) define(f), made = true;
 #endif
                         break;
@@ -6746,28 +6784,11 @@ void Parser::top_level() {
 #if FTLC_CUDA
                     Func* f = instance_by_params(td, j + 1);
                     if (!f)
-#else
-                    pos_ = j + 1;
-                    Vec<TArg> given = parse_template_arg_list(td);
-                    pos_ = at + 1;
-                    DeclSpec ds = decl_spec();
-                    ThinVec<Type*> pts;
-                    pos_ = angle_end(j + 1);
-                    if (!is(Tok::LParen)) ++pos_;
-                    expect(Tok::LParen);
-                    if (!is(Tok::RParen) && !(is(Tok::KwVoid) && peek(1).kind == Tok::RParen))
-                        for (pts.push_back(param_type()); accept(Tok::Comma);) pts.push_back(param_type());
-                    Type* ty = func(ds.ty, std::move(pts), false);
-                    deduce_spec_rest(td, given, ty);
-                    Func* f = given.size() == td->params.size() && !any_dependent(given)
-                        ? instantiate_func(td, template_args(td, given)) : nullptr;
-                    if (!f || !same_visible_params(f, ty))
-#endif
                         fatal(toks_[j].loc(), "explicit instantiation of '{}' does not match any declaration",
                               String(interner().name(td->name)));
-#if FTLC_CUDA
                     instance(f);
 #else
+                    Func* f = deduced(td, j);
                     define(f);
 #endif
                     pos_ = at;
