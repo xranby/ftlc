@@ -588,6 +588,8 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
         bool aligned = g.align >= 8 && std::ranges::all_of(g.relocs, [](const auto& r) { return r.offset % 8 == 0; });
         need.words = true, need.odd |= !aligned || g.tls;
     }
+    // The loader has applied all there are in a shared library, the odd ones too: once more would add its base twice.
+    if (shared_output) need.odd = false;
     return need;
 }
 
