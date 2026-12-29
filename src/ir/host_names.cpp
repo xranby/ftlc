@@ -6,7 +6,8 @@
 
 namespace Ftl::IR {
 
-static Function* host_wrapper(Function* f, const Func* src) {
+// An entry to f with the system's convention. `enter` is called first, for a thread ftlc may not know.
+static Function* host_wrapper(Function* f, const Func* src, Function* enter = nullptr) {
     Function* w = arena().make<Function>();
     w->name = "__ftl_export." + f->name;
     w->params = f->params, w->ret_ty = f->ret_ty, w->ret_bool = f->ret_bool;
@@ -25,6 +26,7 @@ static Function* host_wrapper(Function* f, const Func* src) {
                          Ty::I32, {arg});
         args.push_back(arg);
     }
+    if (enter) b.make(Op::Call, Ty::None)->callee = enter;
     Inst* call = b.make(Op::Call, f->ret_ty);
     call->callee = f;
     for (Inst* arg : args) call->ops.push_back(arg);
@@ -142,27 +144,6 @@ static void check_import(Module& mod, const Function* irf, const Func* f) {
 }
 
 static bool is_code_pointer(const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; }
-
-// Whether functions of these types take and return their values in the same registers. A pointer of one type often
-// holds a function of another that differs in what it points to.
-static bool same_registers(const Type* a, const Type* b) {
-    auto alike = [](const Type* x, const Type* y) {
-        if (x->kind == TypeKind::Ref || y->kind == TypeKind::Ref) return !(x->kind == TypeKind::Ref ? y : x)->is_float();
-        return x->is_float() ? x->kind == y->kind : !y->is_float();
-    };
-    return a->noproto || b->noproto
-        || (a->params.size() == b->params.size() && alike(a->base, b->base)
-            && std::equal(a->params.begin(), a->params.end(), b->params.begin(), alike));
-}
-
-// The number of the function an argument names, or 0. A function pointer of FTLC's is that number, which a library
-// cannot call.
-static i64 named_function(const Expr* a, const Inst* value) {
-    if (is_code_pointer(a->ty) && value->op == Op::Const) return value->imm;
-    while (a->kind == ExprKind::Cast && !is_code_pointer(a->ty)) a = a->a;
-    while (a->kind == ExprKind::Cast) a = a->a;
-    return a->kind == ExprKind::Int && is_code_pointer(a->ty) ? a->ival : 0;
-}
 
 // Whether a library can call f: through an entry of its own, that takes numbers and pointers.
 static bool host_callable(const Func* f) {

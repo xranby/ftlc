@@ -768,9 +768,12 @@ struct Program {
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;
     i64 fn_ids = 0;
-    // The functions whose address is taken, by the number that stands for it, less first_fn_id.
-    static constexpr i64 first_fn_id = 16;
-    Vec<Func*> fn_by_id;
+    // What a function pointer holds: 16 and up, or in a program that loads shared libraries the address of a 16-byte stub
+    // that the runtime makes at startup, so that a library can call it. See __ftl_host_init in src/rt/os/linux.c.
+    static constexpr i64 first_fn_id = 16, first_fn_stub = 0x10000, fn_stub_size = 16;
+    // The latter kind, by position, and which the program itself takes the address of.
+    Vec<Func*> fn_stubs;
+    Vec<u32> fn_taken;
     // By the argument that holds the address of the packed ones: 'i' for an integer or pointer, 'f' for a double.
     UnorderedMap<const Expr*, String> vararg_kinds;
     struct WeakInit {

@@ -4617,6 +4617,14 @@ void Executable::begin(IR::Module& m) {
         mov_addr(a, s_->entry.data, T0, lse_global, false, false);
         a.ins(ldst_uimm(2, 0, false, 5, T0, 0));
     }
+    if constexpr (!target_os_macos)
+        if (Function* init = find_function(m, "__ftl_host_init")) {
+            a.ins(ldstp(false, false, 3, 0, 1, SP, -32));
+            a.ins(ldst_uimm(3, 0, false, 2, SP, 16));
+            emit_call(s_->entry, init);
+            a.ins(ldst_uimm(3, 1, false, 2, SP, 16));
+            a.ins(ldstp(true, false, 1, 0, 1, SP, 32));
+        }
     emit_call(s_->entry, m.main);
     if (exit_fn) emit_call(s_->entry, exit_fn);
     a.ins(brk0());

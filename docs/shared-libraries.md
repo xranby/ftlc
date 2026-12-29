@@ -58,26 +58,31 @@ Threads, whether from `std::thread`, `pthread_create` or `thrd_create`, are star
 such a program, so that imported functions work on them too. This needs its `pthread_create`: with a glibc older
 than 2.34 that is in `libpthread.so.0`, and unless a library of the program loads that, starting a thread fails.
 
+## Callbacks
+
+A function pointer can be given to a library in any way: as an argument, in a struct such as `SDL_AudioSpec`, or cast to
+`void*`. The library can call it on any thread, also on one it started itself; thread-locals of that thread are
+destroyed when it ends.
+
+In a program that loads a library and takes the address of a function, a function pointer is the address of a small stub
+that FTLC makes at startup, from `0x10000` up, and that leads to an entry with the system's calling convention. If the
+system does not allow memory there (`vm.mmap_min_addr` is above 65536), a library that calls back crashes. Such a
+program also counts as having threads from the start, so its `malloc` and `stdio` take locks.
+
 The library has to be installed where the loader finds it, on the machine that runs the program — the
 executable is no longer self-contained.
 
 ## Limits
 
 - Linux on x86-64 and arm64. macOS dylibs and Windows DLLs have always worked through the same attributes.
-- **A callback has to be an argument of the call**, as in `glDebugMessageCallback(on_message, nullptr)` or with a
-  variable in place of `on_message`, and take and return only numbers and pointers. A function pointer of FTLC's is
-  otherwise a number, not an address: a library crashes when it calls one that was in a struct (such as the `callback`
-  of an `SDL_AudioSpec`) or was cast to `void*` first, and that is not diagnosed. A variable that holds a function of
-  another kind than its type, with a struct or a `double` where the type has an `int`, is passed as null. A null
-  pointer, or an address that came from the library itself, is passed as it is.
-- **A callback on a thread the library started** must not use thread-locals, allocate or print: FTLC's library does not
-  know about that thread. On a thread the program started, anything goes.
+- **A callback has to take and return only numbers and pointers.** Naming another function in a call to a library is an
+  error; if the library gets hold of one some other way, the program stops with an illegal instruction when it is
+  called. An exception must not leave a callback.
 - **Some types cannot be passed by value:** a C++ class with a copy constructor or destructor of its own,
   `__int128`, vector types and, on x86-64, a struct aligned to more than 16 bytes. Each is an error. Other structs
   go through an adapter to the system's convention.
 - **A variadic function**, such as `SDL_Log`, can be called directly but not through a pointer, and its variable
   arguments have to be numbers and pointers. Anything else is an error.
-- **Not with `-pie`.** A program that imports is linked at a fixed address; asking for both is an error.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.

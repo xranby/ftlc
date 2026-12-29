@@ -32,7 +32,7 @@ constexpr usize plt_entry_size = 16, got_entry_size = 8, dynsym_entry_size = 24;
 // What __ftl_host_pthread holds, in its order: see src/rt/runtime/threads.c.
 constexpr StringView host_pthread_names[] = {
     "pthread_create", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate",
-    "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np"};
+    "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific"};
 
 struct Imports {
     struct One {
@@ -213,11 +213,11 @@ Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
     return plt;
 }
 
-Vec<u8> build_dynamic(const Imports& im, u64 got_at) {
+Vec<u8> build_dynamic(const Imports& im, u64 got_at, bool pie) {
     enum : u64 {
         DtNull = 0, DtNeeded = 1, DtPltRelSz = 2, DtPltGot = 3, DtHash = 4, DtStrtab = 5, DtSymtab = 6,
         DtStrSz = 10, DtSymEnt = 11, DtRelaEnt = 9, DtPltRel = 20, DtJmpRel = 23, DtFlags = 30, DtRela = 7,
-        DtDebug = 21, DtFlags1 = 0x6ffffffb, DfBindNow = 8, Df1Now = 1,
+        DtDebug = 21, DtFlags1 = 0x6ffffffb, DfBindNow = 8, Df1Now = 1, Df1Pie = 0x08000000,
     };
     Vec<Pair<u64, u64>> d;
     for (u32 off : im.needed) d.push_back({DtNeeded, off});
@@ -233,7 +233,7 @@ Vec<u8> build_dynamic(const Imports& im, u64 got_at) {
     d.push_back({DtJmpRel, im.rela_at});
     // Resolve every PLT slot before main, so the PLT stays a plain indirect jump.
     d.push_back({DtFlags, DfBindNow});
-    d.push_back({DtFlags1, Df1Now});
+    d.push_back({DtFlags1, pie ? Df1Now | Df1Pie : Df1Now});
     // The loader puts the address of its list of libraries here, for a debugger to find.
     d.push_back({DtDebug, 0});
     d.push_back({DtNull, 0});
@@ -435,6 +435,10 @@ struct SymbolData {
 
 static bool tls_info(const Global& g) { return g.size == 40 && g.name == "__ftl_tls_info"; }
 
+static bool callback_table(const IR::Module& m, const Global& g) {
+    return !m.host_callbacks.empty() && g.name == "__ftl_host_callbacks";
+}
+
 StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
     StartFixups need;
     if (!img.pie) return need;
@@ -443,7 +447,7 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
     for (usize i = 0; i < m.globals.size(); ++i) {
         const Global& g = m.globals[i];
         if (g.zero || !glob_live[i]) continue;
-        need.words |= tls_info(g);
+        need.words |= tls_info(g) || callback_table(m, g);
         if (g.relocs.empty()) continue;
         need.relro |= g.readonly && !g.tls;
         bool aligned = g.align >= 8 && std::ranges::all_of(g.relocs, [](const auto& r) { return r.offset % 8 == 0; });
@@ -457,15 +461,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     const StartFixups need = start_fixups(img, m);
     Imports im;
     if (!target_os_windows) im = collect_imports(img, m);
-    if (!im.empty() && img.pie)
-        fatal("a program that imports from a shared library cannot be linked with -pie yet: link with -no-pie");
     if (im.pthread_table >= 0) {
         Global& table = m.globals[im.pthread_table];
         table.zero = false;
         table.data.assign(table.size, 0);
         table.data[std::size(host_pthread_names) * 8] = 1;
     }
-    const u16 headers = im.empty() ? u16(4 + img.pie + need.relocates() + 2 * need.relro) : elf_phnum_imports;
+    const u16 headers = im.empty() ? u16(4 + img.pie + need.relocates() + 2 * need.relro) : u16(elf_phnum_imports + need.relro);
     const usize meta_off = 64 + headers * 56;
     if (!im.empty()) build_import_meta(im, image_base + meta_off);
     usize text_align = max<usize>(img.code_align, 16);
@@ -551,7 +553,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     [[maybe_unused]] u64 got_addr = data_addr, import_dynamic_addr = data_addr + im.got_size();
     Vec<u8> plt;
     if (!im.empty()) {
-        Vec<u8> dynamic = build_dynamic(im, got_addr);
+        Vec<u8> dynamic = build_dynamic(im, got_addr, img.pie);
         if (dynamic.size() != import_dynamic_size) fatal("internal: the dynamic section was sized wrong");
         std::memcpy(data.data() + im.got_size(), dynamic.data(), dynamic.size());
         plt = build_plt(im, plt_addr, got_addr);
@@ -598,6 +600,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 if (g.tls) at.push_back(at.back() + tls_init + 64);
             }
             if (tls_info(g)) at.push_back(glob_addr[i]), at.push_back(glob_addr[i] + 16);
+            if (callback_table(m, g))
+                for (const auto& [f, slot] : m.host_callbacks) at.push_back(glob_addr[i] + slot * 8);
         }
         relative = encode_relative(std::move(at));
         align_data(8);
@@ -627,7 +631,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (!im.empty()) build_import_relocs(im, got_addr, im.pthread_table < 0 ? 0 : glob_addr[im.pthread_table]);
     if (!m.host_callbacks.empty())
         for (usize i = 0; i < m.globals.size(); ++i)
-            if (glob_live[i] && m.globals[i].name == "__ftl_host_callbacks")
+            if (glob_live[i] && callback_table(m, m.globals[i]))
                 for (const auto& [f, slot] : m.host_callbacks) {
                     u64 entry = image_base + text_off + u64(f->text_pos);
                     std::memcpy(image_at(glob_addr[i]) + slot * 8, &entry, 8);
@@ -839,7 +843,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     segment(pt_load, pf_r, ro_off, ro_addr, ro.size(), ro.size(), segment_align);
     if (!relro.empty()) segment(pt_load, pf_r | pf_w, relro_off, relro_addr, relro.size(), relro.size(), segment_align);
     segment(pt_load, pf_r | pf_w, data_off, data_addr, data.size(), max<usize>(bss, 1), segment_align);
-    if (dynamic_size)
+    // An importing program has the loader's dynamic section, which leaves out these relocations and the read-only part:
+    // the start code sees to both, as it does with no loader, and only after the loader would have.
+    if (dynamic_size && im.empty())
         segment(pt_dynamic, pf_r | pf_w, data_off + (dynamic_addr - data_addr), dynamic_addr, dynamic_size, dynamic_size, 8);
     if (!im.empty())
         segment(pt_dynamic, pf_r | pf_w, data_off + im.got_size(), import_dynamic_addr, import_dynamic_size,
@@ -850,7 +856,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     // Giving p_filesz == p_memsz spares us ELF's rule that the initialised part must come first.
     if (!im.empty() && tls_size)
         segment(pt_tls, pf_r, data_off + (tls_start - data_addr), tls_start, tls_size, tls_size, tls_align);
-    if (!relro.empty()) segment(pt_gnu_relro, pf_r, relro_off, relro_addr, relro.size(), relro.size(), 1);
+    if (!relro.empty() && im.empty()) segment(pt_gnu_relro, pf_r, relro_off, relro_addr, relro.size(), relro.size(), 1);
     segment(pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
     if (syms)
         append_symbols(out, tail, data_off + data.size(), img, m,

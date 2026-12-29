@@ -8718,6 +8718,11 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
         img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});
     }
+    if (Function* init = find_function(m, "__ftl_host_init")) {
+        img.add_call(img.a.call(), init);
+        img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
+        img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});
+    }
     img.a.lea(RDX, Mem{RSP, RDI, 8, 16});
     if (m.main) img.add_call(img.a.call(), m.main);
     img.a.mov_rr(RDI, RAX, false);

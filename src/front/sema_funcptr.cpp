@@ -99,11 +99,13 @@ i64 Parser::func_id(Func* f, Type* sig) {
         if (auto it = c_view_first_.find(f); it != c_view_first_.end()) f = it->second;
     i64& id = func_ids_[f];
     if (!id) {
-        id = first_func_id + i64(func_by_id_.size());
+        const i64 k = i64(func_by_id_.size());
+        id = fn_stubs() ? Program::first_fn_stub + k * Program::fn_stub_size : first_func_id + k;
         func_by_id_.push_back(f);
         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
     }
     i64 r = id;
+    if (fn_stubs() && !in_runtime() && !f->hidden) fn_taken_.insert(u32((r - Program::first_fn_stub) / Program::fn_stub_size));
     if (view != f && func_ids_.try_emplace(view, r).second) addr_taken_[sig_key(sig)].push_back(view);
     return r;
 }
@@ -1826,7 +1828,7 @@ bool Parser::build_fn_dispatchers() {
             if (raw && from_data) raw_fn = runtime_func("__ftl_fnptr_raw");
             i64 span = 0;
             for (Func* f : *all) span = max(span, func_ids_[f]);
-            table = raw && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
+            table = raw && !fn_stubs() && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
         }
         d->rare.own().fp_table.clear();
         auto unknown = [](const Func* f) { return !f->body && f->ty->noproto; };

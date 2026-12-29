@@ -138,6 +138,12 @@ Program Parser::run() {
         prog_.ubsan = rt(HookId::rt_ubsan);
         drain_lazy();
     }
+    if (!fn_taken_.empty())
+        if (Func* f = runtime_func("__ftl_host_init")) {
+            use(f);
+            prog_.roots.push_back(f);
+            drain_lazy();
+        }
     for (Func* f : prog_.funcs)
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (Func* m = prog_.main; m && (unit_langs_ ? m->c_linkage != 1 : cxx()) && !m->cls && !m->ns
@@ -255,7 +261,11 @@ Program Parser::run() {
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
-    if (target_os_linux) prog_.fn_by_id = func_by_id_;
+    if (fn_stubs_ > 0) {
+        prog_.fn_stubs = func_by_id_;
+        prog_.fn_taken.assign(fn_taken_.begin(), fn_taken_.end());
+        sort(prog_.fn_taken);
+    }
     return std::move(prog_);
 }
 

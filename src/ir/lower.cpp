@@ -298,9 +298,6 @@ struct LowerShared {
         return r;
     }
     UnorderedMap<const Var*, i64> section_at{};
-    Var* callback_table = nullptr;
-    UnorderedSet<u32> callbacks{};
-    Atomic<bool> callback_lookup{false};
 };
 
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
@@ -375,13 +372,6 @@ class Lowerer {
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
-#if defined(FTL_OS_LINUX)
-        if (opts.link && (!linked_shared_libs.empty() || !prog.host_names.empty())) {
-            Var* v = sh.callback_table = arena().make<Var>();
-            v->name = interner().intern("__ftl_host_callbacks"), v->ty = Types::long_type, v->global = true;
-            prog.globals.push_back(v);
-        }
-#endif
         for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
@@ -432,6 +422,13 @@ class Lowerer {
             Lowerer l(sh, top);
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
+#if defined(FTL_OS_LINUX)
+            for (u32 k : prog.fn_taken)
+                if (Func* f = prog.fn_stubs[k]; host_callable(f->link ? f->link : f)) l.func_of(f);
+            if (!prog.fn_taken.empty())
+                for (Func* f : prog.fn_stubs)
+                    if (f->runtime && interner().name(f->name) == "__ftl_host_detach") l.func_of(f);
+#endif
         }
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
@@ -485,21 +482,34 @@ class Lowerer {
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
 #if defined(FTL_OS_LINUX)
-        if (!sh.callbacks.empty() || sh.callback_lookup) {
-            Global& table = mod.globals[sh.callback_table->id];
-            table.size = u32(prog.fn_by_id.size() * 8), table.zero = false;
-            table.data.assign(table.size, 0);
-            for (u32 k = 0; k < prog.fn_by_id.size(); ++k) {
-                if (!sh.callbacks.contains(k)) continue;
-                const Func* f = prog.fn_by_id[k];
+        if (!prog.fn_taken.empty()) {
+            // Every function pointer's stub leads to an entry with the system's convention, or traps if there can be none.
+            Global *table = nullptr, *count = nullptr;
+            for (Global& g : mod.globals)
+                if (g.name == "__ftl_host_callbacks") table = &g;
+                else if (g.name == "__ftl_host_callbacks_n") count = &g;
+            Function* enter = nullptr;
+            for (Function* f : mod.funcs)
+                if (f->is_runtime && f->name == "__ftl_host_enter") enter = f;
+            if (!table || !count || !enter) fatal("internal: the startup of a program with callbacks is missing");
+            const i64 n = i64(prog.fn_stubs.size());
+            table->size = u32(n * 8), table->zero = false;
+            table->data.assign(table->size, 0);
+            count->zero = false, count->data.assign(count->size, 0);
+            std::memcpy(count->data.data(), &n, 8);
+            for (u32 k = 0; k < prog.fn_stubs.size(); ++k) {
+                const Func* f = prog.fn_stubs[k];
                 while (f->link) f = f->link;
-                const LowerShared::Node& n = LowerShared::node_of(f);
-                if (!seen[n.index]) continue;
-                Function* w = host_wrapper(n.irf, f);
+                if (!f->lower_node || !host_callable(f)) continue;
+                const LowerShared::Node& at = LowerShared::node_of(f);
+                if (!seen[at.index]) continue;
+                Function* w = host_wrapper(at.irf, f, enter);
                 mod.funcs.push_back(w);
                 mod.host_exports.push_back({w, String()});
                 mod.host_callbacks.push_back({w, k});
             }
+            for (Function* f : mod.funcs)
+                if (f->is_runtime && f->name == "__ftl_host_init") mod.host_exports.push_back({f, String()});
         }
 #endif
         // A call nothing on the command line defines, but a shared library given with -l does: bind it
@@ -858,39 +868,14 @@ class Lowerer {
         return g;
     }
 #if defined(FTL_OS_LINUX)
-    [[gnu::noinline, gnu::cold]] Inst* callback_address(i64 id, const Function* callee, SrcLoc loc) {
-        const usize k = usize(id - Program::first_fn_id);
-        Func* f = k < prog_.fn_by_id.size() ? prog_.fn_by_id[k] : nullptr;
-        while (f && f->link) f = f->link;
-        if (!f || !host_callable(f))
+    void check_callback(i64 id, const Function* callee, SrcLoc loc) {
+        const usize k = usize(id - Program::first_fn_stub) / Program::fn_stub_size;
+        if (id < Program::first_fn_stub || k >= prog_.fn_stubs.size()) return;
+        const Func* f = prog_.fn_stubs[k];
+        while (f->link) f = f->link;
+        if (!host_callable(f))
             fatal(loc, "'{}' is in a shared library, which cannot call the function passed to it: that must be defined in the "
                   "program and take and return only numbers and pointers", callee->name);
-        func_of(f);
-        {
-            std::unique_lock<Mutex> lock(sh_.mu);
-            sh_.callbacks.insert(u32(k));
-        }
-        return load(Types::long_type, offset(global_addr(sh_.callback_table->id), i64(k) * 8));
-    }
-    // The same for a function pointer that is not known here: looks its number up among the functions it could be. What
-    // is no number is null or an address that came from the library, and is passed as it is.
-    [[gnu::noinline, gnu::cold]] Inst* callback_address_of(Inst* v, const Type* sig) {
-        const usize n = prog_.fn_by_id.size();
-        if (!n) return v;
-        for (u32 k = 0; k < n; ++k) {
-            Func* f = prog_.fn_by_id[k];
-            while (f && f->link) f = f->link;
-            if (!f || f->runtime || !host_callable(f) || !same_registers(f->ty, sig)) continue;
-            func_of(f);
-            std::unique_lock<Mutex> lock(sh_.mu);
-            sh_.callbacks.insert(k);
-        }
-        sh_.callback_lookup.store(true, std::memory_order_relaxed);
-        Inst* k = emit(Op::Sub, Ty::I64, {v, iconst(Program::first_fn_id, Ty::I64)});
-        Inst* known = emit(Op::Ult, Ty::I32, {k, iconst(i64(n), Ty::I64)});
-        Inst* at = emit(Op::Shl, Ty::I64, {emit(Op::Select, Ty::I64, {known, k, iconst(0, Ty::I64)}), iconst(3, Ty::I64)});
-        Inst* entry = load(Types::long_type, emit(Op::Add, Ty::I64, {global_addr(sh_.callback_table->id), at}));
-        return emit(Op::Select, Ty::I64, {known, entry, v});
     }
     // ftlc packs variadic arguments in memory and passes their address. The system's conventions pass each as if it had
     // been declared.
@@ -3322,12 +3307,8 @@ class Lowerer {
                     c->ops.push_back(zero_of(callee->params[k]));
 #if defined(FTL_OS_LINUX)
                 if (imported) [[unlikely]] {
-                    if (sh_.callback_table)
-                        for (usize k = 0; k < args.size(); ++k)
-                            if (i64 id = named_function(args[k], c->ops[k]))
-                                c->ops[k] = callback_address(id, callee, e->loc);
-                            else if (is_code_pointer(args[k]->ty) && c->ops[k]->op != Op::Const)
-                                c->ops[k] = callback_address_of(c->ops[k], args[k]->ty->base);
+                    for (usize k = 0; k < args.size(); ++k)
+                        if (c->ops[k]->op == Op::Const && is_code_pointer(args[k]->ty)) check_callback(c->ops[k]->imm, callee, e->loc);
                     if (e->fn->ty->variadic && args.size() > e->fn->ty->params.size()) unpack_varargs(e, c);
                 }
 #else
