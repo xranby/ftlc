@@ -4432,6 +4432,28 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         a.ins(br(4));
         return true;
     }
+    if (!target_os_macos && n.starts_with("__ftl_host_vcall")) {
+        a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+        a.ins(mov_sp(FP, SP));
+        a.ins(mov_reg(1, 16, 0));
+        a.ins(mov_reg(1, 9, 1));
+        a.ins(add_imm(1, 10, 4, 1));
+        a.ins(lsr_imm(1, 10, 10, 1));
+        a.ins(lsl_imm(1, 10, 10, 4));
+        a.ins(add_ext(true, SP, SP, 10, 3, 0));
+        a.ins(cbz(1, 4, 5 * 4));
+        a.ins(sub_imm(1, 4, 4, 1));
+        a.ins(ldst_reg(3, 1, false, 11, 3, 4, true));
+        a.ins(ldst_reg(3, 0, false, 11, SP, 4, true));
+        a.ins(b(-4 * 4));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, true, 2, k, k + 1, 2, i32(8 * k)));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, false, 2, k, k + 1, 9, i32(8 * k)));
+        a.ins(0xD63F0000u | 16u << 5);
+        a.ins(mov_sp(SP, FP));
+        a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
+        a.ins(ret());
+        return true;
+    }
     if (!target_os_macos && (n == "__ftl_host_start" || n == "__ftl_host_leave")) {
         constexpr i32 frame = 160;
         const bool leave = n == "__ftl_host_leave";

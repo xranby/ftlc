@@ -280,11 +280,11 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
     if (packs_varargs(f) && !unevaluated()) {
         // A shared library's function takes these in registers, so a call that turns out to be to one needs their kinds.
         String kinds;
-        if (target_os_linux && !f->body && !f->runtime)
+        if (target_os_linux && (!f->body || f->dispatcher) && !f->runtime)
             for (usize i = ps.size(); i < args.size(); ++i)
                 kinds.push_back(args[i]->ty->is_float() ? 'f' : args[i]->ty->is_scalar() ? 'i' : '?');
         args = pack_varargs(std::move(args), ps.size(), loc);
-        if (target_os_linux && !f->body && !f->runtime) prog_.vararg_kinds[args.back()] = std::move(kinds);
+        if (target_os_linux && (!f->body || f->dispatcher) && !f->runtime) prog_.vararg_kinds[args.back()] = std::move(kinds);
     }
     if (e->b && !temps_.empty()) {
         note_exc_first();

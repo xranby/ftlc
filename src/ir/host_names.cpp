@@ -6,8 +6,15 @@
 
 namespace Ftl::IR {
 
-// An entry to f with the system's convention. `enter` is called first, for a thread ftlc may not know.
-static Function* host_wrapper(Function* f, const Func* src, Function* enter = nullptr) {
+// What an entry called by a library needs of the program: `enter` is called first, for a thread ftlc may not know, and
+// `uncaught` if the function leaves the exception flag set, since the library would not see it.
+struct EntryNeeds {
+    Function *enter = nullptr, *uncaught = nullptr;
+    i64 flag = -1;
+};
+
+// An entry to f with the system's convention.
+static Function* host_wrapper(Function* f, const Func* src, const EntryNeeds& needs = {}) {
     Function* w = arena().make<Function>();
     w->name = "__ftl_export." + f->name;
     w->params = f->params, w->ret_ty = f->ret_ty, w->ret_bool = f->ret_bool;
@@ -26,22 +33,46 @@ static Function* host_wrapper(Function* f, const Func* src, Function* enter = nu
                          Ty::I32, {arg});
         args.push_back(arg);
     }
-    if (enter) b.make(Op::Call, Ty::None)->callee = enter;
+    if (needs.enter) b.make(Op::Call, Ty::None)->callee = needs.enter;
     Inst* call = b.make(Op::Call, f->ret_ty);
     call->callee = f;
     for (Inst* arg : args) call->ops.push_back(arg);
-    if (f->ret_ty == Ty::None) b.make(Op::Ret, Ty::None);
-    else b.make(Op::Ret, Ty::None, {call});
+    Block* end = w->blocks[0];
+    if (needs.uncaught && needs.flag >= 0 && src->may_throw) {
+        Inst* flag = b.make(Op::GlobalAddr, Ty::I64);
+        flag->imm = needs.flag;
+        Inst* set = b.make(Op::Load, Ty::I32, {flag});
+        set->mem = Ty::I32;
+        Block *thrown = w->new_block(), *done = w->new_block();
+        b.branch(b.cmp(Op::Ne, set, b.constant(Ty::I32, 0)), thrown, done);
+        IRBuilder t(*w, thrown);
+        t.make(Op::Call, needs.uncaught->ret_ty)->callee = needs.uncaught;
+        t.make(Op::Unreachable, Ty::None);
+        end = done;
+    }
+    IRBuilder last(*w, end);
+    if (f->ret_ty == Ty::None) last.make(Op::Ret, Ty::None);
+    else last.make(Op::Ret, Ty::None, {call});
     return w;
 }
 
 #if defined(FTL_OS_LINUX)
-// How many floats, or how many doubles, a type is made of: 0 when it holds anything else, or more than the four
+namespace {
+static StringView vector_lanes(const StructDef* sd);
+}
+
+// The size of a vector the system passes in one register, or 0 for what is no such vector.
+static u32 vector_size(const Type* t) {
+    return t->is_struct() && t->sd && !vector_lanes(t->sd).empty() && (t->size == 8 || t->size == 16) ? t->size : 0;
+}
+
+// How many floats, doubles or vectors of one size a type is made of: 0 when it holds anything else, or more than the four
 // that arm64 passes in floating-point registers.
-static u32 float_members(const Type* t, TypeKind& of) {
-    if (t->is_float()) {
-        if (of != TypeKind::Void && of != t->kind) return 0;
-        of = t->kind;
+static u32 float_members(const Type* t, u32& of) {
+    if (u32 v = vector_size(t); v || t->is_float()) {
+        const u32 key = v ? 100 + v : t->size;
+        if (of && of != key) return 0;
+        of = key;
         return 1;
     }
     if (t->kind == TypeKind::Array) {
@@ -72,6 +103,11 @@ static bool word_classes(const Type* t, u32 at, HostParam& p) {
             if (!word_classes(t->base, at + u32(k) * t->base->size, p)) return false;
         return true;
     }
+    if (u32 v = vector_size(t)) {
+        if (at % v) return false;
+        p.used |= u8(1 << at / 8), p.vector |= v == 16;
+        return true;
+    }
     if (t->is_struct() && t->sd) {
         for (const BaseSpec& b : t->sd->bases)
             if (!word_classes(b.ty, at + b.offset, p)) return false;
@@ -93,63 +129,100 @@ static bool word_classes(const Type* t, u32 at, HostParam& p) {
     return true;
 }
 
-// A class with a destructor of its own is passed by reference whatever the destructor does.
-static bool has_destructor(const Type* t) {
+// Whether the system lays a type out as ftlc does: not one of ftlc's own library, but for __int128 and small vectors, nor
+// one with virtual functions or bases. `by_address` is set for a class with a copy constructor or destructor of its own,
+// which C++ passes and returns by address.
+static bool known_layout(const Type* t, bool& by_address) {
     t = t->elem();
-    if (!t->is_struct() || !t->sd) return false;
-    return (t->sd->dtor && !t->sd->dtor->defaulted)
-        || any_of(t->sd->bases, [](const BaseSpec& b) { return has_destructor(b.ty); })
-        || any_of(t->sd->fields, [](const Field& f) { return has_destructor(f.ty); });
+    if (!t->is_struct()) return t->size <= 8 && t->kind != TypeKind::Ref;
+    if (!t->sd || t->sd->polymorphic || !t->sd->vbases.empty()) return false;
+    if (vector_size(t)) return true;
+    StringView tag = interner().name(t->sd->name);
+    if (tag == "__ftl_i128") return true;
+    // The system's string and vector, see src/rt/prelude/host_layout.hpp.
+    if (tag.starts_with("__ftl_hstr") || tag.starts_with("__ftl_hvec")) return by_address = true;
+    if (tag == "__ftl_hsv") return true;
+    if (tag.starts_with("__ftl_") || t->is_owning()) return false;
+    if (!trivially_copyable(const_cast<Type*>(t)) || (t->sd->dtor && !t->sd->dtor->defaulted)) {
+        if (!t->sd->user_class) return false;
+        by_address = true;
+    }
+    return std::ranges::all_of(t->sd->bases, [&](const BaseSpec& b) { return known_layout(b.ty, by_address); })
+        && std::ranges::all_of(t->sd->fields, [&](const Field& f) { return known_layout(f.ty, by_address); });
+}
+
+// How the system passes a type or returns it. False if ftlc cannot.
+static bool host_param(const Type* t, bool result, HostParam& p) {
+    if (t->is_float()) p.kind = HostParam::Float;
+    if (!t->is_aggregate()) return t->size <= 8 || t->kind == TypeKind::Void;
+    bool by_address = false;
+    if (!t->is_struct() || !t->size || !known_layout(t, by_address)) return false;
+    if (by_address && !result) return p.by_address = true;
+    p.kind = HostParam::Struct, p.size = t->size;
+    if (by_address) return p.memory = true;
+    if (arch_info.arch == Arch::X64) {
+        p.align = t->align;
+        p.memory = t->size > 16 || !word_classes(t, 0, p);
+        // A vector shares its register with nothing.
+        return !(p.vector && !p.memory && p.ints) && !(p.memory && !result && p.align > 16);
+    }
+    p.align = vector_size(t) ? t->size : 1;
+    for (const BaseSpec& b : t->sd->bases) p.align = max(p.align, b.ty->align);
+    for (const Field& m : t->sd->fields) p.align = max(p.align, max(m.ty->align, m.align));
+    if (interner().name(t->sd->name) == "__ftl_i128") p.align = 16;
+    u32 of = 0, n = float_members(t, of);
+    if (n && n * (of % 100) == t->size) p.floats = u8(n);
+    p.memory = !p.floats && t->size > 16;
+    return true;
+}
+
+// How the system would call f. Returns the type ftlc cannot pass, if there is one.
+static const Type* host_abi(const Func* f, HostAbi& abi) {
+    if (!host_param(f->ty->base, true, abi.ret)) return f->ty->base;
+    abi.structs = abi.ret.kind == HostParam::Struct;
+    for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
+        const Type* t = f->ty->params[k];
+        if (t->kind == TypeKind::Ref && t->copy_in) t = t->base;
+        if (!host_param(t, false, abi.params.emplace_back())) return t;
+        abi.structs |= abi.params.back().kind == HostParam::Struct;
+    }
+    abi.variadic = f->ty->variadic;
+    return nullptr;
 }
 
 // Records how an import passes structs, and rejects what a call to it could not pass right.
 static void check_import(Module& mod, const Function* irf, const Func* f) {
-    auto name = [&] { return StringView(irf->name); };
-    auto param = [&](const Type* t, bool result) {
-        HostParam p;
-        if (t->is_float()) p.kind = HostParam::Float;
-        if (!t->is_aggregate()) return p;
-        const StringView tag = t->is_struct() && t->sd ? interner().name(t->sd->name) : StringView();
-        const bool plain = t->is_struct() && t->sd && t->size && !tag.starts_with("__ftl_")
-            && trivially_copyable(const_cast<Type*>(t)) && !has_destructor(t);
-        if (plain && arch_info.arch == Arch::X64) {
-            p.kind = HostParam::Struct, p.size = t->size, p.align = t->align;
-            p.memory = t->size > 16 || !word_classes(t, 0, p);
-        }
-        if (!plain || (p.memory && !result && p.align > 16))
-            fatal(f->loc, "'{}' is in a shared library, and FTLC cannot {} '{}' by value there: call it through a C function "
-                  "of the library that takes a pointer", name(), result ? "take a result of" : "pass", Types::display(t));
-        if (arch_info.arch == Arch::X64) return p;
-        p.kind = HostParam::Struct, p.size = t->size, p.align = 1;
-        for (const BaseSpec& b : t->sd->bases) p.align = max(p.align, b.ty->align);
-        for (const Field& m : t->sd->fields) p.align = max(p.align, max(m.ty->align, m.align));
-        TypeKind of = TypeKind::Void;
-        u32 n = float_members(t, of);
-        if (n && n * (of == TypeKind::Float ? 4 : 8) == t->size) p.floats = u8(n);
-        return p;
-    };
     HostAbi abi;
-    abi.ret = param(f->ty->base, true);
-    abi.structs = abi.ret.kind == HostParam::Struct;
-    for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
-        const Type* t = f->ty->params[k];
-        abi.params.push_back(param(t->kind == TypeKind::Ref && t->copy_in ? t->base : t, false));
-        abi.structs |= abi.params.back().kind == HostParam::Struct;
-    }
-    abi.variadic = f->ty->variadic;
+    if (const Type* t = host_abi(f, abi))
+        fatal(f->loc, "'{}' is in a shared library, and FTLC cannot {} '{}' by value there: call it through a C function "
+              "of the library that takes a pointer", irf->name, t == f->ty->base ? "take a result of" : "pass", Types::display(t));
     if (abi.structs && abi.variadic)
         fatal(f->loc, "'{}' is in a shared library, and FTLC cannot call a variadic function there that also passes or returns a "
-              "struct by value", name());
+              "struct by value", irf->name);
     if (abi.structs || abi.variadic) mod.host_abis[irf] = std::move(abi);
+}
+
+// The name a function has in a shared library.
+static StringView host_symbol(const Program& prog, const Func* f) {
+    auto it = prog.host_symbols.find(f);
+    return it != prog.host_symbols.end() ? StringView(it->second) : interner().name(f->name);
+}
+
+// What a library calls for a function it is given: a bridge, if it lays out the parameters otherwise.
+static const Func* host_target(const Program& prog, const Func* f) {
+    while (f->link) f = f->link;
+    auto it = prog.fn_bridges.find(f);
+    return it != prog.fn_bridges.end() ? it->second : f;
 }
 
 static bool is_code_pointer(const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; }
 
-// Whether a library can call f: through an entry of its own, that takes numbers and pointers.
-static bool host_callable(const Func* f) {
-    auto number = [](const Type* t) { return t->kind == TypeKind::Ref ? !t->copy_in : t->is_scalar() && t->size <= 8; };
-    return f->body && !f->hidden && !f->va && !f->ty->variadic
-        && (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
+// Whether a library can call f, through an entry of its own, and how it would.
+static bool host_callable(const Func* f, HostAbi* how = nullptr) {
+    HostAbi abi;
+    if (!f->body || f->va || f->ty->variadic || f->hidden != f->ty->base->is_aggregate() || host_abi(f, abi)) return false;
+    if (how) *how = std::move(abi);
+    return true;
 }
 #endif
 

@@ -896,6 +896,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* dyn_typeid_ = nullptr;
     String mangle(Type* t);
     String mangle_plain(Type* t);
+    String mangle_function(const Func* f);
+    enum class HostLayout : u8 { Same, Bridged, Unknown };
+    HostLayout host_layout(const Type* t, bool c_linkage, int depth = 0);
+    Func* host_bridge(Func* f, bool out);
+    void bridge_host_layouts();
+    i32 host_bridges_ = 0;
     UnorderedMap<String, Var*> typeids_;
     UnorderedMap<String, u32> typeid_names_;
     UnorderedMap<StructDef*, Var*> class_typeids_;

@@ -58,6 +58,16 @@ Threads, whether from `std::thread`, `pthread_create` or `thrd_create`, are star
 such a program, so that imported functions work on them too. This needs its `pthread_create`: with a glibc older
 than 2.34 that is in `libpthread.so.0`, and unless a library of the program loads that, starting a thread fails.
 
+## C++ libraries
+
+A C++ function of a library is found by its mangled name, so an ordinary declaration is enough. This covers functions
+in namespaces and overloads, not member functions, operators or templates.
+
+FTLC's `std::string`, `std::string_view` and `std::vector` are laid out differently from those of libstdc++. A function
+that has one as a parameter or result, by value or by reference, is called through a bridge that converts it, and
+converts back what the library may have changed. So is a callback with one. Each conversion copies. Another type that
+differs, such as `std::map`, or a class that contains any of these, is an error.
+
 ## Callbacks
 
 A function pointer can be given to a library in any way: as an argument, in a struct such as `SDL_AudioSpec`, or cast to
@@ -66,7 +76,7 @@ destroyed when it ends.
 
 In a program that loads a library and takes the address of a function, a function pointer is the address of a small stub
 that FTLC makes at startup, from `0x10000` up, and that leads to an entry with the system's calling convention. If the
-system does not allow memory there (`vm.mmap_min_addr` is above 65536), a library that calls back crashes. Such a
+system does not allow memory there (`vm.mmap_min_addr` is above 65536), the program says so and exits. Such a
 program also counts as having threads from the start, so its `malloc` and `stdio` take locks.
 
 The library has to be installed where the loader finds it, on the machine that runs the program — the
@@ -75,14 +85,16 @@ executable is no longer self-contained.
 ## Limits
 
 - Linux on x86-64 and arm64. macOS dylibs and Windows DLLs have always worked through the same attributes.
-- **A callback has to take and return only numbers and pointers.** Naming another function in a call to a library is an
-  error; if the library gets hold of one some other way, the program stops with an illegal instruction when it is
-  called. An exception must not leave a callback.
-- **Some types cannot be passed by value:** a C++ class with a copy constructor or destructor of its own,
-  `__int128`, vector types and, on x86-64, a struct aligned to more than 16 bytes. Each is an error. Other structs
-  go through an adapter to the system's convention.
-- **A variadic function**, such as `SDL_Log`, can be called directly but not through a pointer, and its variable
-  arguments have to be numbers and pointers. Anything else is an error.
+- **Some types cannot be passed by value**, to a library or by it to a callback: a class with virtual functions or
+  bases, a vector register of more than 16 bytes and, on x86-64, a struct in memory aligned to more than 16. In a call
+  that is an error. Other structs, `__int128`, vector registers and classes with a copy constructor or destructor are
+  passed by the system's convention.
+- **A callback cannot be variadic.** If a library calls one that is, or that has a type from the list above, the program
+  stops with an illegal instruction.
+- **An exception cannot leave a callback:** the library's code in between would not see it. The program ends as for one
+  that is not caught.
+- **A variadic function** of a library can be called by name or through a pointer that came from the library, with numbers
+  and pointers for its variable arguments.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.

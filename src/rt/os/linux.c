@@ -191,6 +191,20 @@ int __ftl_live_threads = 1;
 __attribute__((noinline)) long __ftl_host_call(long a, long b, long c, long d, long fn) {
   return __builtin_syscall(__FTL_NR_futex, a, b, c, d, fn);
 }
+// Memory that a library may free, or has allocated.
+void* __ftl_host_malloc(unsigned long n) { return (void*)__ftl_host_call((long)n, 0, 0, 0, __ftl_host_pthread[9]); }
+void __ftl_host_free(void* p) { __ftl_host_call((long)p, 0, 0, 0, __ftl_host_pthread[10]); }
+// Calls fn with what goes in the integer and in the floating-point registers and the n words that go on the stack. By hand
+// too, and all the same but for where the caller looks for the result.
+__attribute__((noinline)) long __ftl_host_vcall(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return __builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
+__attribute__((noinline)) double __ftl_host_vcall_d(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return (double)__builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
+__attribute__((noinline)) float __ftl_host_vcall_f(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return (float)__builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
 void __ftl_host_main(struct __ftl_thread* t, long sp);
 // The address for the C library to start a thread at. It saves the registers that library expects kept and calls
 // __ftl_host_main with the stack pointer they are at.
@@ -221,7 +235,7 @@ void __ftl_thread_exit(void* r) {
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[9]) {
+  if (__ftl_host_pthread[11]) {
     unsigned long all = ~0UL;
     __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
     long sp = ((long*)t)[-1];
@@ -355,6 +369,11 @@ __attribute__((noinline)) void __ftl_host_init(void) {
     }
     __builtin___clear_cache((char*)0x10000L, (char*)s);
     __builtin_syscall(__FTL_NR_mprotect, 0x10000, size, 5);
+  } else {
+    static const char why[] = "FTLC: a program with callbacks for a shared library needs memory at address 65536: "
+                              "is vm.mmap_min_addr set higher?\n";
+    __builtin_syscall(__FTL_NR_write, 2, (long)why, sizeof why - 1);
+    __builtin_syscall(__FTL_NR_exit_group, 127);
   }
   unsigned key = 0;
   if (__ftl_host_pthread[7] && !(int)__ftl_host_call((long)&key, (long)&__ftl_host_detach, 0, 0, __ftl_host_pthread[7]))
@@ -427,7 +446,7 @@ struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long sta
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[9]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+  if (__ftl_host_pthread[11]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
 #endif
   long align = __ftl_tls_info[3];
 #if defined(__ftl_host_os__)

@@ -138,6 +138,14 @@ Program Parser::run() {
         prog_.ubsan = rt(HookId::rt_ubsan);
         drain_lazy();
     }
+    if constexpr (target_os_linux) bridge_host_layouts();
+    // The first use may have been in an unevaluated operand.
+    for (Func* f : prog_.host_vcall)
+        if (f && !f->body) {
+            Override real(fn_, prog_.main ? prog_.main : fn_);
+            use(f);
+            drain_lazy();
+        }
     if (!fn_taken_.empty())
         if (Func* f = runtime_func("__ftl_host_init")) {
             use(f);

@@ -863,9 +863,11 @@ struct AsmFix {
 // just the address, and for a variadic one.
 struct HostParam {
     enum Kind : u8 { Int, Float, Struct } kind = Int;
-    u8 floats = 0;               // arm64: of a struct that is 1 to 4 floats or doubles and nothing else
+    u8 floats = 0;               // arm64: of a struct that is 1 to 4 floats, doubles or vectors and nothing else
     u8 ints = 0, used = 0;       // x86-64: which 8-byte words of a small struct hold an integer, and hold anything
-    bool memory = false;         // x86-64: passed in memory, not in registers
+    bool memory = false;         // passed in memory, not in registers
+    bool vector = false;         // x86-64: 16 bytes in one register
+    bool by_address = false;     // a class the caller makes a copy of, and passes the address
     u32 size = 8, align = 8;
 };
 struct HostAbi {

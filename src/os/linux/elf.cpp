@@ -32,7 +32,8 @@ constexpr usize plt_entry_size = 16, got_entry_size = 8, dynsym_entry_size = 24;
 // What __ftl_host_pthread holds, in its order: see src/rt/runtime/threads.c.
 constexpr StringView host_pthread_names[] = {
     "pthread_create", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate",
-    "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific"};
+    "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific",
+    "malloc", "free"};
 
 struct Imports {
     struct One {
@@ -50,6 +51,13 @@ struct Imports {
     Vec<u8> meta;
     u64 hash_at = 0, dynsym_at = 0, dynstr_at = 0, rela_at = 0, dynstr_size = 0;
     Vec<u32> needed;  // .dynstr offsets of the DT_NEEDED sonames
+    // Adapters for the library's calls to a function that takes or returns a struct, after the table's entries.
+    struct Entry {
+        const Function* to;
+        usize at, call_at;
+        Vec<u8> code;
+    };
+    Vec<Entry> entries;
     usize called = 0, plt_size = 0;
     i32 pthread_table = -1;
     bool dynamic = false;
@@ -95,6 +103,23 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
         im.list.push_back(std::move(one));
     }
     im.called = im.list.size();
+#if defined(FTL_OS_LINUX)
+    for (const auto& [f, slot] : m.host_callbacks) {
+        auto abi = m.host_abis.find(f);
+        if (abi == m.host_abis.end() || f->text_pos < 0) continue;
+#if defined(FTL_ARCH_A64)
+        A64::HostAdapter a = A64::host_entry_adapter(abi->second);
+        const usize unit = 4;
+#else
+        X64::HostAdapter a = X64::host_entry_adapter(abi->second);
+        const usize unit = 1;
+#endif
+        Imports::Entry e{f, im.plt_size, a.got_at * unit, Vec<u8>(a.code.size() * unit)};
+        std::memcpy(e.code.data(), a.code.data(), e.code.size());
+        im.plt_size += e.code.size();
+        im.entries.push_back(std::move(e));
+    }
+#endif
     if (im.pthread_table >= 0)
         for (StringView n : host_pthread_names) im.list.push_back({n});
     if (StringView libc = "libc.so.6"; im.libraries.empty()
@@ -171,7 +196,7 @@ void build_import_relocs(Imports& im, u64 got_at, u64 table_at) {
 
 // Each entry jumps through its own GOT slot, with no lazy-resolution stub to fall back on: the loader
 // has filled the slot before the program runs.
-Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
+Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at, u64 text_at) {
     Vec<u8> plt(im.plt_size, arch_info.arch == Arch::A64 ? 0 : 0x90);
     for (usize k = 0; k < im.called; ++k) {
         const Imports::One& one = im.list[k];
@@ -209,6 +234,13 @@ Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
             u32 d = u32(i32(disp));
             std::memcpy(&plt[at], &d, 4);
         }
+    }
+    for (const Imports::Entry& e : im.entries) {
+        std::memcpy(&plt[e.at], e.code.data(), e.code.size());
+        const i64 off = i64(text_at + u64(e.to->text_pos)) - i64(plt_at + e.at + e.call_at);
+        u32 w = arch_info.arch == Arch::A64 ? 0x94000000u | (u32(off >> 2) & 0x3FFFFFF) : u32(i32(off - 4));
+        if (arch_info.arch == Arch::A64 && (off >= i64{1} << 27 || off < -(i64{1} << 27))) fatal("text too large for a64 branches");
+        std::memcpy(&plt[e.at + e.call_at], &w, 4);
     }
     return plt;
 }
@@ -556,7 +588,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         Vec<u8> dynamic = build_dynamic(im, got_addr, img.pie);
         if (dynamic.size() != import_dynamic_size) fatal("internal: the dynamic section was sized wrong");
         std::memcpy(data.data() + im.got_size(), dynamic.data(), dynamic.size());
-        plt = build_plt(im, plt_addr, got_addr);
+        plt = build_plt(im, plt_addr, got_addr, image_base + text_off);
     }
     u32 tls_align = 64;
     for (usize i = 0; i < m.globals.size(); ++i)
@@ -634,6 +666,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             if (glob_live[i] && callback_table(m, m.globals[i]))
                 for (const auto& [f, slot] : m.host_callbacks) {
                     u64 entry = image_base + text_off + u64(f->text_pos);
+                    for (const Imports::Entry& e : im.entries)
+                        if (e.to == f) entry = plt_addr + e.at;
                     std::memcpy(image_at(glob_addr[i]) + slot * 8, &entry, 8);
                 }
     if (tls_init)

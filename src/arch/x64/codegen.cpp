@@ -8391,6 +8391,22 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
         for (u8 b : {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xE4, 0xF0, 0x41, 0xFF, 0xD0, 0xC9, 0xC3}) out.a.byte(b);
         return;
     }
+    if (f->is_runtime && !target_os_windows && f->name.starts_with("__ftl_host_vcall")) {
+        // push rbp; mov rbp, rsp; mov r11, rdi; mov r10, rsi; lea rax, [r8*8 + 15]; and rax, -16; sub rsp, rax
+        for (u8 b : {0x55, 0x48, 0x89, 0xE5, 0x49, 0x89, 0xFB, 0x49, 0x89, 0xF2, 0x4A, 0x8D, 0x04, 0xC5, 0x0F, 0, 0, 0,
+                     0x48, 0x83, 0xE0, 0xF0, 0x48, 0x29, 0xC4,
+                     // next: test r8, r8; jz +13; dec r8; mov rax, [rcx + r8*8]; mov [rsp + r8*8], rax; jmp next
+                     0x4D, 0x85, 0xC0, 0x74, 0x0D, 0x49, 0xFF, 0xC8, 0x4A, 0x8B, 0x04, 0xC1, 0x4A, 0x89, 0x04, 0xC4, 0xEB, 0xEE})
+            out.a.byte(b);
+        static constexpr Reg ints[] = {RDI, RSI, RCX, R8, R9};
+        static constexpr i32 at[] = {0, 8, 24, 32, 40};
+        for (i32 k = 0; k < 8; ++k) out.a.movsd_rm(static_cast<Reg>(XMM0 + k), Mem{RDX, NoReg, 1, 8 * k});
+        for (int k = 0; k < 5; ++k) out.a.mov_rm(ints[k], Mem{R10, NoReg, 1, at[k]}, true);
+        out.a.mov_rm(RDX, Mem{R10, NoReg, 1, 16}, true);
+        // mov eax, 8; call r11; leave; ret
+        for (u8 b : {0xB8, 0x08, 0, 0, 0, 0x41, 0xFF, 0xD3, 0xC9, 0xC3}) out.a.byte(b);
+        return;
+    }
     if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_start") {
         // lea rax, [rip + 1]; ret; then, where that points: push rbp, rbx, r12 to r15; sub rsp, 8; mov rsi, rsp; xor ebp, ebp
         for (u8 b : {0x48, 0x8D, 0x05, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
