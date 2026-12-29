@@ -150,10 +150,18 @@ bool Parser::func_has_type(Func* f, Type* fty) {
 }
 
 String Parser::sig_key(Type* fty) {
-    if (!fty->nx) return type_key(fty);
-    Type plain = *fty;
-    plain.nx = false;
-    return type_key(&plain);
+    String k;
+    if (!fty->nx) {
+        k = type_key(fty);
+    } else {
+        Type plain = *fty;
+        plain.nx = false;
+        k = type_key(&plain);
+    }
+    // A library's function takes a va_list otherwise than a char*.
+    for (usize i = 0; i < fty->params.size(); ++i)
+        if (fty->params[i]->va_list) [[unlikely]] k += " va" + std::to_string(i);
+    return k;
 }
 
 String Parser::wrap_key(Type* fty) {
@@ -384,7 +392,7 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
     // One that may hold a library's address and that __ftl_fnptr_raw cannot call: see Lowerer::foreign_call.
     if (!wrapper && !sret && fn_stubs()) {
         usize floats = usize(std::ranges::count_if(fty->params, [](const Type* p) { return p->is_float(); }));
-        if (fty->variadic || floats > 8 || fty->params.size() - floats > 5) {
+        if (fty->variadic || fty->takes_va_list() || floats > 8 || fty->params.size() - floats > 5) {
             const Type* r = fty->base;
             const int kind = !r->is_float() ? 0 : r->size == 8 ? 1 : 2;
             static const char* const names[] = {"__ftl_host_vcall", "__ftl_host_vcall_d", "__ftl_host_vcall_f"};

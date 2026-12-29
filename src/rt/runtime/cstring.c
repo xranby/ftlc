@@ -297,6 +297,14 @@ void __ftl_set_ctype(int utf8) {
   if (utf8) __ftl_mbtext = 1;
 }
 char* setlocale(int cat, const char* loc) {
+#if defined(__linux__)
+  // A shared library has the locale of the program it is in. Here that decides only whether text is UTF-8.
+  if (__builtin_ftl_shared()) {
+    char* r = (char*)__ftl_host_call(cat, (long)loc, 0, 0, __ftl_host_pthread[16]);
+    if (r) __ftl_set_ctype(!strcmp((char*)__ftl_host_call(14, 0, 0, 0, __ftl_host_pthread[17]), "UTF-8"));
+    return r;
+  }
+#endif
   if (!loc) return (char*)(__ftl_utf8_loc ? "C.UTF-8" : "C");
   if (!*loc && __ftl_env_utf8()) loc = "C.UTF-8";
   if (!strcmp(loc, "C.UTF-8") || !strcmp(loc, "C.utf8")) {
@@ -352,6 +360,9 @@ typedef int nl_item;
 extern const char* __ftl_wday_name[7];
 extern const char* __ftl_mon_name[12];
 char* nl_langinfo(nl_item item) {
+#if defined(__linux__)
+  if (__builtin_ftl_shared()) return (char*)__ftl_host_call(item, 0, 0, 0, __ftl_host_pthread[17]);
+#endif
   static const char* const time_text[] = {"AM", "PM", "%a %b %e %H:%M:%S %Y", "%m/%d/%y", "%H:%M:%S", "%I:%M:%S %p"};
   static const char ab[] = "Sun\0Mon\0Tue\0Wed\0Thu\0Fri\0Sat\0Jan\0Feb\0Mar\0Apr\0May\0Jun\0Jul\0Aug\0Sep\0Oct\0Nov\0Dec";
   unsigned t = (unsigned)item - 131072;
@@ -874,6 +885,15 @@ void* __ftl_um_aligned(unsigned long al, unsigned long n) {
   *(long*)(q - 16) = (long)(q - p) | (254L << 48);
   *(long*)(q - 8) = __FTL_TAG(q);
   return q;
+}
+char* strerror(int e);
+int __xpg_strerror_r(int e, char* buf, unsigned long n) {
+  const char* s = strerror(e);
+  unsigned long k = strlen(s);
+  if (!n) return 34;
+  memcpy(buf, s, k < n ? k : n - 1);
+  buf[k < n ? k : n - 1] = 0;
+  return k < n ? 0 : 34;
 }
 void* aligned_alloc(unsigned long al, unsigned long n) {
   if (!al || al & (al - 1)) { errno = 22; return 0; }

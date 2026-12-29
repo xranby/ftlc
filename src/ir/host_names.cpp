@@ -32,7 +32,11 @@ static Function* host_wrapper(Function* f, const Func* src, const EntryNeeds& ne
         if (narrow) arg = b.make(Op::Trunc, Ty::I32, {arg});
         else if (pointer) arg = b.make(Op::ZExt, Ty::I64, {arg});
         // Nor does the caller extend an argument narrower than that, except by the convention of macOS.
-        if (const Type* t = src->ty->params[k]; dirty && t->is_integer() && t->size < 4)
+        const Type* t = k < src->ty->params.size() ? src->ty->params[k] : nullptr;
+        // The system's va_list, or the address of one an entry made of a variadic function's arguments.
+        if (target_os_linux && (t ? t->va_list : src->va != nullptr))
+            arg = b.make(Op::Or, Ty::I64, {arg, b.constant(Ty::I64, INT64_MIN)});
+        if (t && dirty && t->is_integer() && t->size < 4)
             arg = b.make(t->size == 1 ? (t->is_unsigned() ? Op::ZExt8 : Op::SExt8) : t->is_unsigned() ? Op::ZExt16 : Op::SExt16,
                          Ty::I32, {arg});
         args.push_back(arg);
@@ -225,7 +229,7 @@ static bool is_code_pointer(const Type* t) { return t->kind == TypeKind::Ptr && 
 // Whether a library can call f, through an entry of its own, and how it would.
 static bool host_callable(const Func* f, HostAbi* how = nullptr) {
     HostAbi abi;
-    if (!f->body || f->va || f->ty->variadic || f->hidden != f->ty->base->is_aggregate() || host_abi(f, abi)) return false;
+    if (!f->body || (f->va != nullptr) != f->ty->variadic || f->hidden != f->ty->base->is_aggregate() || host_abi(f, abi)) return false;
     if (how) *how = std::move(abi);
     return true;
 }

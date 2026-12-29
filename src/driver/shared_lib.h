@@ -17,6 +17,9 @@ bool read_shared_library(const char* path, StringView image, SharedLib& out);
 // Set when writing a shared library, and what it is called to the loader.
 inline bool shared_output = false;
 inline String shared_soname;
+// Where the loader is to look for the libraries: before LD_LIBRARY_PATH, or after.
+inline String library_run_path;
+inline bool run_path_first = false;
 // Where function pointers' stubs go, see Program::first_fn_id. Each library has a range of its own, as they are fixed when
 // it is made: 1 MiB below 256 GiB, by the name, which any address space has room for.
 inline i64 first_fn_stub = 0x10000;

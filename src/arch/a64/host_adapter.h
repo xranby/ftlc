@@ -200,6 +200,8 @@ inline HostAdapter host_entry_adapter(const IR::HostAbi& abi) {
         args.push_back({false, true, true, nsaa});
         nsaa += words * 8;
     }
+    const u32 list = frame;
+    if (abi.variadic) args.push_back({false, false, true, list}), frame += 32;  // a va_list for the rest
     u32 int_args = 0, float_args = 0, stack = 0;
     for (const Arg& a : args)
         if ((a.is_float ? float_args : int_args)++ >= 8) stack += 8;
@@ -216,6 +218,16 @@ inline HostAdapter host_entry_adapter(const IR::HostAbi& abi) {
     for (u32 k = 0; k < 8; k += 2) ins(ldstp(false, false, 2, k, k + 1, fp, i32(ints_at + 8 * k)));
     for (u32 k = 0; k < 8; k += 2) ins(ldstp_q(false, 2, k, k + 1, fp, i32(floats_at + 16 * k)));
     if (returns && !small_result) ins(ldst_uimm(3, 0, false, 8, fp, result_at));
+    if (abi.variadic) {
+        const u32 tops[] = {frame + nsaa, ints_at + 64, floats_at + 128};
+        for (u32 k = 0; k < 3; ++k) add(value, fp, tops[k]), ins(ldst_uimm(3, 0, false, value, fp, list + 8 * k));
+        const u32 left[] = {8 * (8 - ngrn), 16 * (8 - nsrn)};
+        for (u32 k = 0; k < 2; ++k) {
+            ins(movz(0, value, 0, 0));
+            ins(sub_imm(0, value, value, left[k]));
+            ins(ldst_uimm(2, 0, false, value, fp, list + 24 + 4 * k));
+        }
+    }
     for (const Arg& a : args)
         for (u32 k = 0; k < a.pieces; ++k) {
             ins(ldst_uimm(log2_size(a.piece), 1, true, 16, fp, a.from + k * a.step));

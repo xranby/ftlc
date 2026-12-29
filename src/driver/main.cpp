@@ -263,7 +263,7 @@ struct Options {
 #endif
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
-    String soname;
+    String soname, rpath;
     Vec<String> include_dirs;
     Vec<String> quote_dirs, system_dirs, after_dirs;
     String predefs;
@@ -296,6 +296,7 @@ struct Options {
     u8 pic = 0, pie = 0;
     bool reactor = false;
     bool strip = false;
+    bool rpath_next = false, old_dtags = false;
     bool shared = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
@@ -1133,6 +1134,19 @@ Options parse_args(int argc, char** argv) {
             for (usize at = 4, e, v; a[2] == 'l' && at < a.size(); at = e + 1) {
                 e = min(a.find(',', at), a.size()), v = at + 2;
                 StringView flag = StringView(a).substr(at, e - at);
+                // -rpath takes its directory after a comma or an equals sign, or from the next -Xlinker.
+                const bool rpath_is = flag.starts_with("-rpath=") || flag.starts_with("--rpath=");
+                if (o.rpath_next || rpath_is) {
+                    StringView dir = rpath_is ? flag.substr(flag.find('=') + 1) : flag;
+                    if (!dir.empty()) o.rpath += (o.rpath.empty() ? "" : ":") + String(dir);
+                    o.rpath_next = false;
+                    continue;
+                }
+                if (flag == "-rpath" || flag == "--rpath" || flag == "-R") {
+                    o.rpath_next = true;
+                    continue;
+                }
+                if (flag == "--disable-new-dtags" || flag == "--enable-new-dtags") o.old_dtags = flag[2] == 'd';
                 if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true, pie_flag = a;
 #if FTLC_CUDA
                 else if (Ftl::target_can_pie && (flag == "-no-pie" || flag == "--no-pie")) o.link.pie = false;
@@ -4925,6 +4939,7 @@ int compile_main(Options& opt) {
 #if FTLC_CUDA
     if (!missing_lib.empty() && std::ranges::none_of(opt.inputs, is_object_path)) no_library(missing_lib);
 #endif
+    Ftl::library_run_path = opt.rpath, Ftl::run_path_first = opt.old_dtags;
     if (opt.shared) {
         StringView out(opt.output);
         Ftl::set_shared_output(opt.soname.empty() ? out.substr(out.rfind('/') + 1) : StringView(opt.soname));

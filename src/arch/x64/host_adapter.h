@@ -152,7 +152,7 @@ inline HostAdapter host_adapter(const IR::HostAbi& abi, StringView name) {
 inline HostAdapter host_entry_adapter(const IR::HostAbi& abi) {
     using Param = IR::HostParam;
     static constexpr Reg int_regs[] = {RDI, RSI, RDX, RCX, R8, R9};
-    constexpr i32 ints_at = -48, floats_at = -176, result_at = -192;
+    constexpr i32 ints_at = -176, floats_at = -128, result_at = -192;
     Asm a;
     auto up = [](u32 v, u32 al) { return (v + al - 1) & ~(al - 1); };
     auto frame = [](i32 at) { return Mem{RBP, NoReg, 1, at}; };
@@ -194,6 +194,8 @@ inline HostAdapter host_entry_adapter(const IR::HostAbi& abi) {
         args.push_back({false, true, 16 + i32(in)});
         in += up(p.size, 8);
     }
+    if (abi.variadic) args.push_back({false, true, locals -= 32});  // a va_list for the rest: the registers saved are its save area
+    const i32 list = locals;
     u32 int_args = 0, float_args = 0, stack = 0;
     for (const Arg& one : args)
         if (one.is_float ? float_args++ >= 8 : int_args++ >= 6) stack += 8;
@@ -202,6 +204,11 @@ inline HostAdapter host_entry_adapter(const IR::HostAbi& abi) {
     a.alu_ri(Alu::Sub, RSP, i32(up(u32(-locals) + stack, 16)), true);
     for (i32 k = 0; k < 6; ++k) a.mov_mr(frame(ints_at + 8 * k), int_regs[k], 8);
     for (i32 k = 0; k < 8; ++k) a.movups_mr(frame(floats_at + 16 * k), static_cast<Reg>(XMM0 + k));
+    if (abi.variadic) {
+        a.mov_ri(RAX, i64(48 + 16 * fi) << 32 | 8 * gi, true), a.mov_mr(frame(list), RAX, 8);
+        a.lea(RAX, frame(16 + i32(in))), a.mov_mr(frame(list + 8), RAX, 8);
+        a.lea(RAX, frame(ints_at)), a.mov_mr(frame(list + 16), RAX, 8);
+    }
     for (const Word& w : words) {
         if (w.wide) a.movups_rm(XMM0, frame(w.from)), a.movups_mr(frame(w.to), XMM0);
         else a.mov_rm(RAX, frame(w.from), true), a.mov_mr(frame(w.to), RAX, 8);
