@@ -125,9 +125,14 @@
 #include "os/macos/macho.cpp"
 #endif
 #include "driver/shared_lib.cpp"
+#if !defined(FTLC_JIT)
 #include "driver/cache.cpp"
 #include "driver/include_report.cpp"
+#endif
 #include "driver/facts.cpp"
+#if defined(FTLC_JIT)
+#include "jit/jit.cpp"
+#else
 #include "front/include_expand.cpp"
 #include "front/intrinsic_macros.cpp"
 #include "driver/asm_listing.cpp"
@@ -138,4 +143,5 @@
 #include "runtime_embed.cpp"
 #include "libimage_embed.cpp"
 static_assert(Ftl::lib_image_layout == Ftl::layout_hash);
+#endif
 #include "front/unsupported.cpp"

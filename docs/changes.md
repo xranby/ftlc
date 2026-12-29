@@ -13,6 +13,10 @@
 - Out-of-class member definitions are in their class's scope, so the decl-specifier-seq may name a private
   member of it.
 - A concept is no longer hidden by a same-name class template in an enclosing namespace.
+- `libftlcjit.so`: the optimizer and code generator as a library for programs that make code while they run, which give it
+  instructions and get machine code in memory. See [the header](../src/jit/jit.h) and [building it](build.md#the-jit-library).
+- `-fvisibility=hidden` exports only what is declared `visibility("default")`.
+- A shared library with a pointer at an unaligned address, or a thread-local one that starts as an address, loads.
 - `-shared -nostartfiles`: code without any startup, a few kilobytes, for JIT compilers.
 - `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them.
 - Templates: a non-type parameter's type is looked up in the class it is in; `T* volatile*` in one; overloads told apart

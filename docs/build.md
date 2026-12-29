@@ -29,6 +29,16 @@ build/stage2 $flags $memo -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage
 compiler with GCC 14 or later: `g++ -std=c++23 -O0 -w -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage0`
 (and `mkembed`, `mkimage` with g++ the same way), then use `build/stage0` for stage 1.
 
+## The JIT library
+
+`libftlcjit.so` has the optimizer and the code generator without the rest, for a program on x86-64 Linux that makes code
+while it runs. Its interface is `src/jit/jit.h`, in plain C:
+
+```sh
+ftlc -std=c++23 -O3 -w -DFTLC_JIT -fvisibility=hidden -Isrc -Ibuild/gen src/unity.cpp -shared \
+  -Wl,-soname,libftlcjit.so -o build/libftlcjit.so
+```
+
 ## Other targets
 
 Targets: `x64-linux`, `a64-linux`, `a64-macos`, `x64-windows`, `wasm64-wasi`, `wasm32-wasi`. For example

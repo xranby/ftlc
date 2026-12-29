@@ -25,6 +25,8 @@ Func* Parser::system_memory(Func* f, SrcLoc loc) {
     return it->second;
 }
 
+static UnorderedSet<u32> visible_functions;
+
 Program Parser::run() {
     if (has_exc_) init_exceptions();
     install_diag_context();
@@ -170,6 +172,10 @@ Program Parser::run() {
         }
     if (shared_output) {
         for (Func* f : Vec<Func*>(prog_.funcs)) {
+            if (hidden_visibility && !visible_functions.contains(f->name)) {
+                if (!f->runtime && !f->cls) f->attrs |= FnAttr::Internal;
+                continue;
+            }
             if (!f->body || f->runtime || f->cls || f->dispatcher || f->implicit || f->fp_thunk || f->tmpl_inst || (f->attrs & FnAttr::Internal)
                 || interner().name(f->name).contains("__ftl_"))
                 continue;
@@ -696,6 +702,20 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
     }
 }
 
+// The functions declared with visibility("default"): the name ahead of the next (.
+static void note_visible(const LexResult& lx, usize from) {
+    const Vec<Token>& t = lx.tokens;
+    for (usize k = from; k + 3 < t.size(); ++k) {
+        if (t[k].kind != Tok::Ident || t[k + 1].kind != Tok::LParen || t[k + 2].kind != Tok::StrLit) continue;
+        if (attr_plain_name(interner().name(t[k].sym)) != "visibility" || StringView(lx.strings[t[k + 2].str]) != "default") continue;
+        for (usize j = k + 3; j + 2 < t.size() && t[j].kind != Tok::Eof && t[j].kind != Tok::Semi && t[j].kind != Tok::LBrace; ++j)
+            if (t[j].kind == Tok::Ident && t[j + 1].kind == Tok::LParen && t[j + 2].kind != Tok::LParen
+                && t[j + 2].kind != Tok::StrLit) {
+                visible_functions.insert(t[j].sym);
+                break;
+            }
+    }
+}
 static void strip_attributes(LexResult& lx, usize from, bool cxx) {
     Vec<Token>& t = lx.tokens;
     strip_recs = &lx.attrs;
@@ -2046,6 +2066,7 @@ void Parser::set_lang(bool cxx) {
 Program parse(LexResult& lx, usize user_start, bool cxx) {
     Types::init();
     if (!lx.marks.covers(user_start, lx.tokens.size())) lx.marks.words = LexResult::WordsAll;
+    if (hidden_visibility) [[unlikely]] note_visible(lx, user_start);
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) lx.marks.words = LexResult::WordsAll;
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);
