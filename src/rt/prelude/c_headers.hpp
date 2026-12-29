@@ -681,3 +681,61 @@ template <__ftl_sat_int R, __ftl_sat_int T> constexpr R saturating_cast(T x) noe
     if (x < 0) return is_unsigned_v<R> ? R(0) : sizeof(T) > sizeof(R) && x < T(numeric_limits<R>::min()) ? numeric_limits<R>::min() : R(x);
   return make_unsigned_t<T>(x) > make_unsigned_t<R>(numeric_limits<R>::max()) ? numeric_limits<R>::max() : R(x);
 }
+
+//@section-cr netinet/ip.h netinet/ip_icmp.h netinet/in_systm.h
+struct ip {
+  unsigned int ip_hl : 4, ip_v : 4;
+  unsigned char ip_tos;
+  unsigned short ip_len, ip_id, ip_off;
+  unsigned char ip_ttl, ip_p;
+  unsigned short ip_sum;
+  struct in_addr ip_src, ip_dst;
+};
+struct iphdr {
+  unsigned int ihl : 4, version : 4;
+  unsigned char tos;
+  unsigned short tot_len, id, frag_off;
+  unsigned char ttl, protocol;
+  unsigned short check;
+  unsigned int saddr, daddr;
+};
+struct icmphdr {
+  unsigned char type, code;
+  unsigned short checksum;
+  union {
+    struct { unsigned short id, sequence; } echo;
+    unsigned int gateway;
+    struct { unsigned short __glibc_reserved, mtu; } frag;
+  } un;
+};
+struct icmp {
+  unsigned char icmp_type, icmp_code;
+  unsigned short icmp_cksum;
+  union {
+    unsigned char ih_pptr;
+    struct in_addr ih_gwaddr;
+    struct { unsigned short icd_id, icd_seq; } ih_idseq;
+    unsigned int ih_void;
+  } icmp_hun;
+  union {
+    struct { unsigned int its_otime, its_rtime, its_ttime; } id_ts;
+    struct { struct ip idi_ip; } id_ip;
+    unsigned int id_mask;
+    unsigned char id_data[1];
+  } icmp_dun;
+};
+//@section-cr netinet/icmp6.h
+struct icmp6_hdr {
+  unsigned char icmp6_type, icmp6_code;
+  unsigned short icmp6_cksum;
+  union {
+    unsigned int icmp6_un_data32[1];
+    unsigned short icmp6_un_data16[2];
+    unsigned char icmp6_un_data8[4];
+  } icmp6_dataun;
+};
+struct icmp6_filter { unsigned int icmp6_filt[8]; };
+//@section-cr netinet/in.h netinet/ip.h netinet/ip_icmp.h netinet/icmp6.h
+struct ip_mreq_source { struct in_addr imr_multiaddr, imr_interface, imr_sourceaddr; };
+struct group_req { unsigned int gr_interface; struct sockaddr_storage gr_group; };
+struct group_source_req { unsigned int gsr_interface; struct sockaddr_storage gsr_group, gsr_source; };

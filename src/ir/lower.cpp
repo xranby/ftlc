@@ -425,7 +425,7 @@ class Lowerer {
             for (const auto& [f, to] : prog.fn_bridges) l.func_of(to);
 #if defined(FTL_OS_LINUX)
             for (u32 k : prog.fn_taken)
-                if (const Func* f = host_target(prog, prog.fn_stubs[k]); host_callable(f)) l.func_of(const_cast<Func*>(f));
+                if (const Func* f = host_target(prog, prog.fn_stubs[k]); host_callable(f) || l.from_shared_lib(f)) l.func_of(const_cast<Func*>(f));
             const bool entries = !prog.fn_taken.empty() || shared_output;
             if (entries && prog.exc_active && prog.uncaught) l.func_of(prog.uncaught);
             if (entries)
@@ -525,12 +525,18 @@ class Lowerer {
             for (u32 k = 0; k < prog.fn_stubs.size(); ++k) {
                 const Func* f = host_target(prog, prog.fn_stubs[k]);
                 HostAbi abi;
+                if (f->lower_node && Lowerer(sh, top).from_shared_lib(f) && !host_abi(f, abi) && !abi.structs) {
+                    // The library's own function, which it may be given back.
+                    mod.host_callbacks.push_back({LowerShared::node_of(f).irf, k});
+                    continue;
+                }
+                abi = {};
                 if (!f->lower_node || !host_callable(f, &abi)) continue;
                 const LowerShared::Node& at = LowerShared::node_of(f);
                 if (!seen[at.index]) continue;
                 Function* w = entry_to(at.irf, f);
                 if (needs.flag >= 0) w->global_uses = scan_global_uses(*w, prog.globals.size());
-                if (abi.structs) mod.host_abis[w] = std::move(abi);
+                if (abi.structs || abi.variadic) mod.host_abis[w] = std::move(abi);
                 mod.funcs.push_back(w);
                 mod.host_exports.push_back({w, String()});
                 mod.host_callbacks.push_back({w, k});
@@ -561,7 +567,7 @@ class Lowerer {
                 Function* w = entry_to(at.irf, to);
                 w->name = "__ftl_shared." + String(name);
                 if (needs.flag >= 0) w->global_uses = scan_global_uses(*w, prog.globals.size());
-                if (abi.structs) mod.host_abis[w] = std::move(abi);
+                if (abi.structs || abi.variadic) mod.host_abis[w] = std::move(abi);
                 mod.funcs.push_back(w);
                 mod.host_exports.push_back({w, String(name)});
             }
@@ -1019,6 +1025,13 @@ class Lowerer {
         link(cur_, b);
         set_block(b);
     }
+    // The system's va_list for one of ftlc's.
+    [[gnu::noinline, gnu::cold]] Inst* host_va_list(Inst* ap) {
+        if (!prog_.host_va_out) fatal("internal: the conversion of a va_list is missing");
+        Inst* room = new_alloca(32, 16);
+        emit(Op::Call, Ty::None, {ap, room})->callee = func_of(prog_.host_va_out);
+        return room;
+    }
     // Before a call c through a function pointer that may be a library's: if it is, calls it by the system's convention with
     // all its arguments. Leaves the block for the other case current, and returns where the result is, if there is one.
     [[gnu::noinline, gnu::cold]] Inst* foreign_call(const Expr* e, Inst* c) {
@@ -1031,7 +1044,7 @@ class Lowerer {
             if (p->kind == TypeKind::Ref ? p->copy_in : !p->is_scalar()) return nullptr;
             ++(p->is_float() ? floats : ints);
         }
-        if (!v || !(d->ty->variadic || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
+        if (!v || !(d->ty->variadic || d->ty->takes_va_list() || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
             return nullptr;
         const String* kinds = nullptr;
         if (d->ty->variadic) {
@@ -1057,7 +1070,8 @@ class Lowerer {
             emit(Op::Store, Ty::None, {to, x})->mem = x->ty;
         };
         for (usize k = 0; k < fixed; ++k)
-            if (k != d->fp_id) pass(c->ops[k], d->ty->params[k]->is_float());
+            if (k != d->fp_id)
+                pass(d->ty->params[k]->va_list ? host_va_list(c->ops[k]) : c->ops[k], d->ty->params[k]->is_float());
         for (usize k = 0; kinds && k < kinds->size(); ++k) {
             const bool is_float = (*kinds)[k] == 'f';
             pass(load(is_float ? Types::double_type : Types::long_type, offset(c->ops.back(), i64(k) * 8)), is_float);
@@ -1089,6 +1103,20 @@ class Lowerer {
     }
 #endif
     Inst* var_addr(const Var* v) {
+#if defined(FTL_OS_LINUX)
+        if (v == prog_.own_errno && v && prog_.errno_at) [[unlikely]] return load(Types::long_type, global_addr(prog_.errno_at->id));
+        // The environment is the process's, and its C library's variable tells where it is.
+        if (shared_output && v->global && !v->tls && interner().name(v->name) == "environ") [[unlikely]] {
+            auto first = [&](StringView n) -> const Var* {
+                for (const Var* t : prog_.globals)
+                    if (t && t->id >= 0 && interner().name(t->name) == n) return t;
+                return nullptr;
+            };
+            // The runtime's is before any the author has by that name.
+            if (const Var* table = first("__ftl_host_pthread"); table && v == first("environ"))
+                return load(Types::long_type, offset(global_addr(table->id), 18 * 8));
+        }
+#endif
         return sh_.section_at.empty() ? global_addr(v->id) : section_addr(v);
     }
     [[gnu::noinline, gnu::cold]] Inst* section_addr(const Var* v) {
@@ -3514,6 +3542,8 @@ class Lowerer {
                             if (HostParam p; host_param(t->base, false, p) && p.by_address)
                                 fatal(e->loc, "'{}' is in a shared library, and may change the '{}' it is given: pass it a copy, as "
                                       "in '{}(x)'", callee->name, Types::display(t->base), interner().name(t->base->sd->name));
+                    for (usize k = 0; k < args.size() && k < e->fn->ty->params.size(); ++k)
+                        if (e->fn->ty->params[k]->va_list) c->ops[k] = host_va_list(c->ops[k]);
                     if (e->fn->ty->variadic && args.size() > e->fn->ty->params.size()) unpack_varargs(e, c);
                 }
 #else

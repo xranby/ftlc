@@ -206,6 +206,138 @@ __attribute__((noinline)) double __ftl_host_vcall_d(long fn, const long* ints, c
 __attribute__((noinline)) float __ftl_host_vcall_f(long fn, const long* ints, const double* floats, const long* stack, long n) {
   return (float)__builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
 }
+// A va_list of the system's, in ftlc's: the address of the system's in bits 3 to 47, the top bit set, and what has been read
+// since: how many integer registers from bit 48, floating-point registers from bit 52, and words of the stack in bits 56 to
+// 62 and 0 to 2. So it is a value like ftlc's own, which is the address of the next argument.
+#define __FTL_VA_AT(v) ((char*)((v) & 0xfffffffffff8UL))
+#define __FTL_VA_WORDS(v) ((long)((v) >> 56 & 127) << 3 | (long)((v) & 7))
+static __thread double __ftl_va_ld;
+// The address of the next argument. The kinds: 0 an integer or pointer, 1 a double, 2 an __int128, 3 sixteen bytes that x86-64
+// passes on the stack, 4 those in a floating-point register, 5 what is not supported, 6 a long double read as a double.
+__attribute__((noinline)) char* __ftl_va_host(char** ap, int kind) {
+  unsigned long v = (unsigned long)*ap;
+  char *l = __FTL_VA_AT(v), *r = 0;
+  long g = (long)(v >> 48 & 15), f = (long)(v >> 52 & 15), o = __FTL_VA_WORDS(v);
+  if (kind == 5) {
+    static const char m[] = "ftlc: va_arg: a shared library passed variable arguments of a type that cannot be read here\n";
+    __builtin_syscall(__FTL_NR_write, 2, (long)m, sizeof m - 1);
+    __builtin_trap();
+  }
+#if defined(__x86_64__)
+  long gp = *(unsigned*)l + 8 * g, fp = *(unsigned*)(l + 4) + 16 * f;
+  char *stack = *(char**)(l + 8), *save = *(char**)(l + 16);
+  int in_float = kind == 1 || kind == 4;
+  if (kind == 0 && gp <= 40) r = save + gp, g++;
+  if (kind == 2 && gp <= 32) r = save + gp, g += 2;
+  if (in_float && fp <= 160) r = save + fp, f++;
+#else
+  long gr = *(int*)(l + 24) + 8 * g, vr = *(int*)(l + 28) + 16 * f;
+  char *stack = *(char**)l, *gr_top = *(char**)(l + 8), *vr_top = *(char**)(l + 16);
+  if (kind == 0 && gr < 0) r = gr_top + gr, g++;
+  if (kind == 2 && gr < 0) {
+    long at = (gr + 15) & -16L;
+    if (at < 0) r = gr_top + at, g += (at + 16 - gr) / 8;
+    else g -= gr / 8;
+  }
+  if ((kind == 1 || kind >= 3) && vr < 0) r = vr_top + vr, f++;
+#endif
+  if (!r) {
+    r = stack + 8 * o;
+    if (kind > 1) r = (char*)(((long)r + 15) & -16L);
+    o = (r - stack) / 8 + (kind > 1 ? 2 : 1);
+  }
+  *ap = (char*)(1UL << 63 | (unsigned long)(o >> 3 & 127) << 56 | (unsigned long)f << 52 | (unsigned long)g << 48 |
+                (unsigned long)l | (unsigned long)(o & 7));
+  if (kind != 6) return r;
+  unsigned long lo = ((unsigned long*)r)[0], hi = ((unsigned long*)r)[1];
+#if defined(__x86_64__)
+  unsigned long m = lo;
+  long e = (long)(hi & 0x7fff), neg = (long)(hi >> 15 & 1);
+#else
+  long e = (long)(hi >> 48 & 0x7fff), neg = (long)(hi >> 63);
+  unsigned long m = (unsigned long)(e != 0) << 63 | (hi & 0xffffffffffffUL) << 15 | lo >> 49 | ((lo << 15) != 0);
+#endif
+  double d = (double)m;
+  if (e == 0x7fff) d = m << 1 ? __builtin_nan("") : __builtin_inf();
+  else if (e - 16383 > 1024) d = __builtin_inf();
+  else if (e - 16383 < -1100) d = 0;
+  else {
+    // By two steps, as the first may be out of a double's range.
+    long s = e - 16383 - 63, a = s / 2, b = s - a;
+    unsigned long p = (unsigned long)(a + 1023) << 52, q = (unsigned long)(b + 1023) << 52;
+    d = d * *(double*)&p * *(double*)&q;
+  }
+  __ftl_va_ld = neg ? -d : d;
+  return (char*)&__ftl_va_ld;
+}
+inline char* __ftl_va_next(char** ap, int kind, long step) {
+  if ((long)*ap < 0) return __ftl_va_host(ap, kind);
+  char* p = *ap;
+  *ap = p + step;
+  return p;
+}
+// The system's va_list for ap, in room. One of ftlc's has all in memory, eight bytes each, as after the last register.
+__attribute__((noinline)) void __ftl_va_out(char* ap, long* room) {
+  unsigned long v = (unsigned long)ap;
+  long g = (long)(v >> 48 & 15), f = (long)(v >> 52 & 15);
+  char* l = __FTL_VA_AT(v);
+#if defined(__x86_64__)
+  room[0] = 176L << 32 | 48, room[1] = (long)ap, room[2] = 0;
+  if ((long)ap >= 0) return;
+  ((unsigned*)room)[0] = *(unsigned*)l + (unsigned)(8 * g);
+  ((unsigned*)room)[1] = *(unsigned*)(l + 4) + (unsigned)(16 * f);
+  room[1] = *(long*)(l + 8) + 8 * __FTL_VA_WORDS(v), room[2] = *(long*)(l + 16);
+#else
+  room[0] = (long)ap, room[1] = room[2] = room[3] = 0;
+  if ((long)ap >= 0) return;
+  room[0] = *(long*)l + 8 * __FTL_VA_WORDS(v), room[1] = *(long*)(l + 8), room[2] = *(long*)(l + 16);
+  ((int*)room)[6] = *(int*)(l + 24) + (int)(8 * g);
+  ((int*)room)[7] = *(int*)(l + 28) + (int)(16 * f);
+#endif
+}
+// Puts the arguments of a printf or scanf format one after another in memory, as ftlc does. At most n of them.
+__attribute__((noinline)) void __ftl_va_flat(const char* f, char* ap, long* out, int n, int scan) {
+  unsigned char kinds[128] = {0};
+  int next = 0, most = 0, big = __builtin_ftl_x87_ld() ? sizeof(void*) == 8 : 0;
+  while (*f) {
+    if (*f++ != '%') continue;
+    if (*f == '%') { f++; continue; }
+    int at = -1, wide = 0, skip = 0;
+    for (;; f++) {
+      if (*f >= '0' && *f <= '9') {
+        int v = 0;
+        while (*f >= '0' && *f <= '9') v = v < 100000 ? v * 10 + (*f - '0') : v, f++;
+        if (*f == '$') at = v - 1;
+        else f--;
+      } else if (*f == '*') {
+        if (scan) { skip = 1; continue; }
+        int v = 0;
+        const char* q = f + 1;
+        while (*q >= '0' && *q <= '9') v = v < 100000 ? v * 10 + (*q - '0') : v, q++;
+        if (*q == '$') most = v > most ? v : most, f = q;
+        else next++;
+      } else if (*f == 'L') wide = 1;
+      else if (!*f || !strchr("-+ #'.hlqjzt", *f)) break;
+    }
+    if (!*f) break;
+    char c = *f++;
+    if (scan && c == '[') {
+      if (*f == '^') f++;
+      if (*f == ']') f++;
+      while (*f && *f != ']') f++;
+    }
+    if (skip || (!scan && c == 'm')) continue;
+    int k = at >= 0 ? at : next++;
+    if (!scan && k < 128 && strchr("aAeEfFgG", c)) kinds[k] = wide ? (big ? 3 : 6) : 1;
+    most = k + 1 > most ? k + 1 : most;
+  }
+  if (next > most) most = next;
+  for (int k = 0; k < most && k < n; k++) {
+    long* p = (long*)__ftl_va_host(&ap, kinds[k]);
+    *out++ = p[0];
+    if (kinds[k] == 3) *out++ = p[1];
+  }
+}
 void __ftl_host_main(struct __ftl_thread* t, long sp);
 // Sets this thread's pointer to the library's thread-locals, which is all the system keeps for it: also written by hand.
 __attribute__((noinline)) void __ftl_host_set_tp(long tcb) { __builtin_syscall(__FTL_NR_futex, tcb); }
@@ -239,7 +371,7 @@ void __ftl_thread_exit(void* r) {
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[16]) {
+  if (__ftl_host_pthread[20]) {
     unsigned long all = ~0UL;
     __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
     long sp = ((long*)t)[-1];
@@ -251,7 +383,18 @@ void __ftl_thread_exit(void* r) {
 #endif
   for (;;) __builtin_syscall(__FTL_NR_exit, 0);
 }
+#if !defined(__ftl_host_os__)
+// In a program with shared libraries, or in one, errno is the C library's: the compiler has every use of it go through this.
+__thread long __ftl_errno_at;
+static __thread int __ftl_errno_own;
+__attribute__((noinline)) void __ftl_errno_bind(void) {
+  __ftl_errno_at = __ftl_host_pthread[19] ? __ftl_host_call(0, 0, 0, 0, __ftl_host_pthread[19]) : (long)&__ftl_errno_own;
+}
+#endif
 void __ftl_thread_main(struct __ftl_thread* t) {
+#if !defined(__ftl_host_os__)
+  if (__builtin_ftl_with_libraries()) __ftl_errno_bind();
+#endif
   __ftl_self_thread = t;
   __ftl_tid = (int)__builtin_syscall(__FTL_NR_gettid);
   __ftl_tls_init();
@@ -383,6 +526,7 @@ __attribute__((noinline)) static void __ftl_host_attach(void) {
   __ftl_host_attached(t);
 }
 static void __ftl_host_attached(struct __ftl_thread* t) {
+  __ftl_errno_bind();
   t->detached = 1;
   t->tid = __ftl_tid = (int)__builtin_syscall(__FTL_NR_gettid);
   __ftl_self_thread = t;
@@ -443,6 +587,7 @@ static void __ftl_host_ready(void) {
 // In a program that loads libraries, called first with what the loader wants run last: the libraries' destructors. It is
 // for the C library to do, among what they have given its atexit.
 __attribute__((noinline)) void __ftl_host_begin(long loader_end) {
+  __ftl_errno_bind();
   if (__ftl_host_pthread[15] && loader_end) __ftl_host_call(loader_end, 0, 0, 0, __ftl_host_pthread[15]);
 }
 // The loader calls this as a shared library goes, at the latest as the program exits.
@@ -616,7 +761,7 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[16]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+  if (__ftl_host_pthread[20]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
 #endif
   long align = __ftl_tls_info[3];
   long g = (long)__FTL_PAGE, pm = g - 1;
