@@ -8703,6 +8703,7 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         img.add_call(img.a.call(), exit_fn);
         return img.a.ud2();
     }
+    if (shared_bare) return img.a.byte(0xC3);
     if (shared_output) {
         // Called by the loader: sub rsp, 8; init; xor edi, edi; xor esi, esi; xor edx, edx; main; add rsp, 8; ret
         for (u8 b : {0x48, 0x83, 0xEC, 0x08}) img.a.byte(b);

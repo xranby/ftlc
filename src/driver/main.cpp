@@ -263,7 +263,7 @@ struct Options {
     u8 pic = 0, pie = 0;
     bool reactor = false;
     bool strip = false;
-    bool rpath_next = false, old_dtags = false;
+    bool rpath_next = false, old_dtags = false, bare = false;
     bool shared = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
@@ -1265,6 +1265,7 @@ Options parse_args(int argc, char** argv) {
                        a.c_str());
         else if (a == "-m32" || a == "-mx32" || a == "-m16")
             option_error("'%s': this ftlc writes %d-bit programs only", a.c_str(), Ftl::arch_info.ptr_size * 8);
+        else if (a == "-nostartfiles" && Ftl::target_os_linux) o.bare = true;
         else if (a == "-nostdlib" || a == "-nostdlib++" || a == "-nodefaultlibs" || a == "-nostartfiles")
             option_error("'%s': FTLC does not support it: every program gets FTLC's own C and C++ runtime",
                        a.c_str());
@@ -3345,7 +3346,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.bare;
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
@@ -3405,7 +3406,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor) {
+    if (!prog.main && !opt.assembly && !opt.reactor && !opt.bare) {
         link_again(prog, {}, "main");
         fatal("undefined reference to 'main'");
     }
@@ -4177,7 +4178,7 @@ int compile_main(Options& opt) {
     if (opt.shared) {
         StringView out(opt.output);
         Ftl::set_shared_output(opt.soname.empty() ? out.substr(out.rfind('/') + 1) : StringView(opt.soname));
-        opt.link.pie = true;
+        opt.link.pie = true, Ftl::shared_bare = opt.bare;
     }
     if (opt.inputs.size() == 1 && !opt.shared && !is_object_path(opt.input) && !libs_linked
         && input_lang(opt, opt.input) < Options::Lang::Asm)
@@ -4197,7 +4198,8 @@ int compile_main(Options& opt) {
         if (!is_object_path(in)) units.push_back(unit_from_source(opt, in, &opt.include_dirs, k)), units.back().fresh = sources = true;
         else if (first_mention(in)) read_objects(in, units);
     }
-    if (opt.shared) {
+    if (opt.bare && !opt.shared) option_error("'%s' needs -shared: a program has to start", "-nostartfiles");
+    if (opt.shared && !opt.bare) {
         // What runs as the library is loaded is made as for a program: the constructors, before an empty main.
         String name = Ftl::temp_root() + "/ftlc-shared-XXXXXX";
         int fd = mkstemp(name.data());
