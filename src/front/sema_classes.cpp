@@ -932,6 +932,20 @@ void Parser::enter_class_scope(Type* cls, bool as_base) {
     if (!as_base) bind_template_params(sd->bindings);
     for (const BaseSpec& b : sd->bases)
         if (as_base || !unsearched_base(sd, b)) enter_class_scope(b.ty, true);
+    // The class's own types hide what the bases call the same, a value too, which would hide a type of its own scope.
+    auto hides = [&](u32 sym, EntryKind kind, void* p) {
+        if (sym >= table_.size() || table_[sym].empty()) return;
+        if (Entry& e = table_[sym].back(); e.depth == depth() && e.kind != EntryKind::Type && e.kind != EntryKind::Template) {
+            e.kind = kind, e.p = p, e.value = 0;
+            if (sym < lk_memo_.size()) lk_memo_[sym].ns = UINT32_MAX;
+            tok_lookup_.at = SIZE_MAX;
+        }
+    };
+    if (!sd->bases.empty()) {
+        for (auto& [sym, t] : sd->nested) hides(sym, EntryKind::Type, t);
+        for (auto& [sym, td] : sd->nested_templates) hides(sym, EntryKind::Template, td);
+        if (sd->tmpl || sd->user_class) hides(sd->tmpl ? sd->tmpl->name : sd->name, EntryKind::Type, cls);
+    }
     declare_all(sd->nested, [](const auto& n) { return NamedEntry{n.first, EntryKind::Type, n.second, 0}; });
     declare_all(sd->nested_templates, [](const auto& n) { return NamedEntry{n.first, EntryKind::Template, n.second, 0}; });
     {
@@ -984,6 +998,8 @@ bool Parser::class_scope_names(Type* cls, Vec<Pair<u32, Entry>>& out, bool as_ba
     for (auto& [sym, td] : sd->nested_templates) out.push_back({sym, {EntryKind::Template, 0, td, 0}});
     for (auto& [sym, v, ety] : sd->enumerators) out.push_back({sym, {EntryKind::EnumConst, 0, ety, v}});
     if (sd->tmpl) out.push_back({sd->tmpl->name, {EntryKind::Type, 0, cls, 0}});
+    // The class's own name hides one of its bases'.
+    else if (sd->name && sd->user_class) out.push_back({sd->name, {EntryKind::Type, 0, cls, 0}});
     return true;
 }
 

@@ -7,36 +7,25 @@ namespace Ftl {
 
 // Memory a shared library passes on is the system's, that others may free: where its source calls malloc and the like, it
 // means that. What ftlc's own library allocates, and new, stays its own.
-void Parser::use_system_memory() {
+Func* Parser::system_memory(Func* f, SrcLoc loc) {
+    if (!f->runtime || f->cls || in_runtime()) return f;
     static constexpr StringView own[] = {"malloc", "free", "calloc", "realloc", "reallocarray", "aligned_alloc", "memalign",
                                          "posix_memalign", "strdup", "strndup", "realpath", "getcwd", "exit", "getline",
                                          "getdelim", "asprintf", "vasprintf"},
                                 never[] = {"open_memstream", "scandir"};
-    UnorderedMap<u32, u32> names;
-    for (StringView n : own) names[interner().intern(n)] = interner().intern("__ftl_sh_" + String(n));
-    if (!cxx())
-        for (StringView n : never) names[interner().intern(n)] = 0;
-    for (usize k = max<usize>(user_start_, 1); k + 1 < toks_.size(); ++k) {
-        if (toks_[k].kind != Tok::Ident) continue;
-        auto it = names.find(toks_[k].sym);
-        if (it == names.end()) continue;
-        const Tok before = toks_[k - 1].kind, after = toks_[k + 1].kind;
-        // A call, or a function given as an argument or a value; not a member or a declaration.
-        const bool scoped = before == Tok::ColonColon && k > 1 && toks_[k - 2].kind == Tok::Ident && interner().name(toks_[k - 2].sym) != "std";
-        const bool call = after == Tok::LParen && before != Tok::Dot && before != Tok::Arrow && before != Tok::Ident && before != Tok::Star
-            && before != Tok::Amp && before != Tok::Gt && !scoped && before != Tok::KwVoid && before != Tok::KwInt && before != Tok::KwLong && before != Tok::KwChar;
-        const bool value = (before == Tok::LParen || before == Tok::Comma || before == Tok::Assign)
-            && (after == Tok::RParen || after == Tok::Comma || after == Tok::Semi);
-        if (!call && !value) continue;
-        if (!it->second)
-            fatal(toks_[k].loc(), "FTLC does not support '{}' in a shared library: the memory it passes on is not the system's",
-                  interner().name(toks_[k].sym));
-        toks_[k].sym = it->second;
+    auto [it, fresh] = system_memory_.try_emplace(f, f);
+    if (fresh) {
+        StringView n = interner().name(f->name);
+        if (contains(own, n) && (!cxx() || f->c_runtime))
+            if (Func* g = runtime_func("__ftl_sh_" + String(n))) it->second = g;
+        if (contains(never, n)) it->second = nullptr;
     }
+    if (!it->second)
+        fatal(loc, "FTLC does not support '{}' in a shared library: the memory it passes on is not the system's", interner().name(f->name));
+    return it->second;
 }
 
 Program Parser::run() {
-    if (shared_output) use_system_memory();
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {
@@ -1716,10 +1705,14 @@ void Parser::end_translation_unit() {
     fid_unit_start_ = func_by_id_.size();
     poly_unit_start_ = poly_classes_.size();
     unit_member_defs_ = false;
-    define_decl_only_instances();
+    bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
+    {
+        // With C files next, the headers' names go: what waits for a definition from another file has to be made now.
+        Override last(cxx_group_end_, group_end && unit_langs_ && lang_at(pos_ - 1));
+        define_decl_only_instances();
+    }
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
-    bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
     if (group_end) header_statics_.clear();
     else unit_header_statics();
     if (group_end) {
@@ -2111,7 +2104,7 @@ void Parser::define_decl_only_instances() {
             if (f->body || f->lazy || f->link) continue;
             else if (f->spec_declared) {
                 if (!link_member_specialization(f)) decl_only_members_.push_back({f, unit});
-            } else if (unit == tu_count_ || program_end_) parse_lazy(f);
+            } else if (unit == tu_count_ || program_end_ || cxx_group_end_) parse_lazy(f);
             else decl_only_members_.push_back({f, unit});
         drain_lazy();
     }

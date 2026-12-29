@@ -31,10 +31,21 @@ enum { REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG
        REG_RDX, REG_RAX, REG_RCX, REG_RSP, REG_RIP, REG_EFL, REG_CSGSFS, REG_ERR, REG_TRAPNO, REG_OLDMASK, REG_CR2,
        NGREG };
 typedef long long greg_t;
+struct _libc_fpxreg { unsigned short significand[4], exponent, __reserved1[3]; };
+struct _libc_xmmreg { unsigned int element[4]; };
+struct _libc_fpstate {
+  unsigned short cwd, swd, ftw, fop;
+  unsigned long rip, rdp;
+  unsigned int mxcsr, mxcr_mask;
+  _libc_fpxreg _st[8];
+  _libc_xmmreg _xmm[16];
+  unsigned int __reserved1[24];
+};
+typedef _libc_fpstate* fpregset_t;
 typedef greg_t gregset_t[23];
 typedef struct mcontext_t {
   gregset_t gregs;
-  void* fpregs;
+  struct _libc_fpstate* fpregs;
   unsigned long long __reserved1[8];
 } mcontext_t;
 struct ucontext_t {
@@ -514,13 +525,49 @@ typedef unsigned long Elf64_Addr;
 typedef unsigned long Elf64_Off;
 typedef unsigned short Elf64_Section;
 typedef Elf64_Half Elf64_Versym;
+typedef unsigned short Elf32_Half;
+typedef unsigned int Elf32_Word;
+typedef int Elf32_Sword;
+typedef unsigned int Elf32_Addr;
+typedef unsigned int Elf32_Off;
+struct Elf32_Ehdr {
+  unsigned char e_ident[16];
+  Elf32_Half e_type, e_machine;
+  Elf32_Word e_version;
+  Elf32_Addr e_entry;
+  Elf32_Off e_phoff, e_shoff;
+  Elf32_Word e_flags;
+  Elf32_Half e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+};
+struct Elf32_Phdr {
+  Elf32_Word p_type;
+  Elf32_Off p_offset;
+  Elf32_Addr p_vaddr, p_paddr;
+  Elf32_Word p_filesz, p_memsz, p_flags, p_align;
+};
+struct Elf32_Shdr {
+  Elf32_Word sh_name, sh_type, sh_flags;
+  Elf32_Addr sh_addr;
+  Elf32_Off sh_offset;
+  Elf32_Word sh_size, sh_link, sh_info, sh_addralign, sh_entsize;
+};
+struct Elf32_Sym {
+  Elf32_Word st_name;
+  Elf32_Addr st_value;
+  Elf32_Word st_size;
+  unsigned char st_info, st_other;
+  Elf32_Half st_shndx;
+};
 constexpr int EI_NIDENT = 16, EI_MAG0 = 0, EI_MAG1 = 1, EI_MAG2 = 2, EI_MAG3 = 3, EI_CLASS = 4, EI_DATA = 5,
               EI_VERSION = 6, EI_OSABI = 7, EI_ABIVERSION = 8, EI_PAD = 9;
 constexpr char ELFMAG[] = "\177ELF";
 constexpr int SELFMAG = 4, ELFMAG0 = 0x7f, ELFMAG1 = 'E', ELFMAG2 = 'L', ELFMAG3 = 'F', ELFCLASSNONE = 0,
-              ELFCLASS32 = 1, ELFCLASS64 = 2, ELFDATA2LSB = 1, ELFDATA2MSB = 2, EV_CURRENT = 1, ELFOSABI_SYSV = 0,
+              ELFCLASS32 = 1, ELFCLASS64 = 2, ELFDATANONE = 0, ELFDATA2LSB = 1, ELFDATA2MSB = 2, EV_CURRENT = 1, ELFOSABI_SYSV = 0,
               ELFOSABI_GNU = 3;
-constexpr int ET_NONE = 0, ET_REL = 1, ET_EXEC = 2, ET_DYN = 3, ET_CORE = 4, EM_386 = 3, EM_X86_64 = 62, EM_AARCH64 = 183;
+constexpr int ET_NONE = 0, ET_REL = 1, ET_EXEC = 2, ET_DYN = 3, ET_CORE = 4, EM_386 = 3, EM_X86_64 = 62, EM_AARCH64 = 183,
+              EM_NONE = 0, EM_SPARC = 2, EM_486 = 6, EM_68K = 4, EM_MIPS = 8, EM_MIPS_RS3_LE = 10, EM_PARISC = 15, EM_SPARC32PLUS = 18,
+              EM_PPC = 20, EM_PPC64 = 21, EM_S390 = 22, EM_ARM = 40, EM_SH = 42, EM_SPARCV9 = 43, EM_IA_64 = 50,
+              EM_RISCV = 243, EM_LOONGARCH = 258, EM_ALPHA = 0x9026;
 constexpr int PT_NULL = 0, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_NOTE = 4, PT_PHDR = 6, PT_TLS = 7,
               PT_GNU_EH_FRAME = 0x6474e550, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552;
 constexpr int PF_X = 1, PF_W = 2, PF_R = 4;
@@ -621,7 +668,9 @@ struct dl_phdr_info {
   void* dlpi_tls_data;
 };
 unsigned long __ftl_auxval(unsigned long type);
+int __ftl_host_phdrs(long callback, void* data, int* r);
 inline int dl_iterate_phdr(int (*callback)(dl_phdr_info*, size_t, void*), void* data) {
+  if (int r = 0; __ftl_host_phdrs((long)callback, data, &r)) return r;
   const Elf64_Phdr* ph = (const Elf64_Phdr*)__ftl_auxval(3);
   Elf64_Half n = (Elf64_Half)__ftl_auxval(5);
   if (!ph) return 0;
