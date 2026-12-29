@@ -65,7 +65,8 @@ ftlc -shared -O3 -o libname.so a.c b.cpp      # also from .o files, with -Wl,-so
 ```
 
 makes a library for x86-64 or arm64 Linux that any program can link with or load, whatever compiled it. It exports every
-function with external linkage; `visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
+function with external linkage, or with `-fvisibility=hidden` those declared with
+`__attribute__((visibility("default")))`; `#pragma GCC visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
 names, and one with a `std::string` or `std::vector` takes that of libstdc++. What cannot be called from outside is left out
 with a `-Wexport` warning: a function with another type that only FTLC lays out so. Member functions, templates and
 variables are not exported.

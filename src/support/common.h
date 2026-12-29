@@ -110,6 +110,9 @@ class Arena {
         if (p + size > end_) {
             usize chunk = size + align > chunk_size ? size + align : chunk_size;
             cur_ = reinterpret_cast<usize>(new_arena_chunk(chunk));
+#if defined(FTLC_JIT)
+            if (first_) chunks_.push_back({reinterpret_cast<void*>(cur_), chunk});
+#endif
             end_ = cur_ + chunk;
             p = (cur_ + align - 1) & ~(align - 1);
         }
@@ -124,6 +127,22 @@ class Arena {
    private:
     static constexpr usize chunk_size = arena_chunk_size;
     usize cur_ = 0, end_ = 0;
+#if defined(FTLC_JIT)
+    // Each chunk but the first, for giving them back.
+    Vec<Pair<void*, usize>> chunks_;
+    void* first_ = nullptr;
+
+   public:
+    void reuse(void* first) {
+        if (!first) first = new_arena_chunk();
+        first_ = first, cur_ = reinterpret_cast<usize>(first), end_ = cur_ + chunk_size;
+    }
+    void* give_up() {
+        for (auto [m, n] : chunks_) release_arena_chunk(m, n);
+        chunks_.clear(), cur_ = end_ = 0;
+        return first_;
+    }
+#endif
 };
 
 Arena& arena();
