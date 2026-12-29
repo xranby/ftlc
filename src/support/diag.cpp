@@ -756,6 +756,14 @@ void worker_fatal(const SrcLoc* loc, const char* msg) {
     }
     longjmp(*worker_fatal_jmp, 1);
 }
+#if defined(FTLC_JIT)
+String take_worker_fatal() {
+    WorkerFatal& w = worker_fatal_state();
+    Guard lock(w.mu);
+    w.any.store(false, std::memory_order_relaxed);
+    return std::move(w.msg);
+}
+#endif
 void report_worker_fatal() {
     WorkerFatal& w = worker_fatal_state();
     if (in_parallel_job() || !w.any.load(std::memory_order_relaxed)) return;

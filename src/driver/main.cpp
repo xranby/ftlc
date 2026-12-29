@@ -852,7 +852,7 @@ struct AcceptedOption {
 };
 constexpr AcceptedOption accepted_f_options[] = {
     {"-flto"}, {"-flto=*"}, {"-fno-lto"}, {"-f[no-]fat-lto-objects"}, {"-fuse-linker-plugin"}, {"-f[no-]PIC"},
-    {"-f[no-]pic"}, {"-f[no-]PIE"}, {"-f[no-]pie"}, {"-fvisibility=*"}, {"-fvisibility-inlines-hidden"}, {"-f[no-]keep-inline-dllexport"}, {"-fno-plt"},
+    {"-f[no-]pic"}, {"-f[no-]PIE"}, {"-f[no-]pie"}, {"-fvisibility-inlines-hidden"}, {"-f[no-]keep-inline-dllexport"}, {"-fno-plt"},
     {"-f[no-]semantic-interposition"}, {"-f[no-]function-sections"}, {"-f[no-]data-sections"}, {"-fuse-ld=*"},
     {"-flto-partition=*"}, {"-fno-gnu-unique"},
     {"-funroll-loops"}, {"-funroll-all-loops"}, {"-f[no-]tree-vectorize"}, {"-f[no-]tree-loop-vectorize"},
@@ -1245,6 +1245,7 @@ Options parse_args(int argc, char** argv) {
             o.link.glibc_bridge &= Ftl::target_has_glibc_bridge;
         } else if (a.starts_with("-fmap-nodes=")) o.fast_maps = a.back() == '1';
         else if (a == "-fhardened") o.link.hardened = true;
+        else if (a.starts_with("-fvisibility=")) Ftl::hidden_visibility = a == "-fvisibility=hidden" || a == "-fvisibility=internal";
         else if (a.starts_with("-fsanitize") || a.starts_with("-fno-sanitize"))
             sanitize_option(a);
         else if (f_switch("trapv", trapv)) {
