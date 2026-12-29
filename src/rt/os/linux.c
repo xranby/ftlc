@@ -185,6 +185,22 @@ int __ftl_gettid(void) {
   return __ftl_tid;
 }
 int __ftl_live_threads = 1;
+#if !defined(__ftl_host_os__)
+// These three are written by hand in each code generator; their bodies here only tell the optimizer what they touch.
+// Calls fn, an address in the system's C library.
+__attribute__((noinline)) long __ftl_host_call(long a, long b, long c, long d, long fn) {
+  return __builtin_syscall(__FTL_NR_futex, a, b, c, d, fn);
+}
+void __ftl_host_main(struct __ftl_thread* t, long sp);
+// The address for the C library to start a thread at. It saves the registers that library expects kept and calls
+// __ftl_host_main with the stack pointer they are at.
+__attribute__((noinline)) long __ftl_host_start(long which) {
+  if (which == 99) __ftl_host_main(0, 0);
+  return __builtin_syscall(__FTL_NR_getpid);
+}
+// Returns from there to the C library, however deep the thread is, so that it can clean up its own state.
+__attribute__((noinline)) void __ftl_host_leave(long sp) { __builtin_syscall(__FTL_NR_exit, sp); }
+#endif
 __thread void (*__ftl_exit_notes_run)(void);
 void __ftl_thread_exit(void* r) {
   struct __ftl_thread* t = __ftl_self_thread;
@@ -204,6 +220,17 @@ void __ftl_thread_exit(void* r) {
   __ftl_spare_put_all_at_exit();
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[7]) {
+    unsigned long all = ~0UL;
+    __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
+    long sp = ((long*)t)[-1];
+    int* tid = &t->tid;
+    __FTL_XCHG4(tid, 0);
+    __ftl_futex_wake(tid, 0x7fffffff);
+    __ftl_host_leave(sp);
+  }
+#endif
   for (;;) __builtin_syscall(__FTL_NR_exit, 0);
 }
 void __ftl_thread_main(struct __ftl_thread* t) {
@@ -218,6 +245,14 @@ void __ftl_thread_main(struct __ftl_thread* t) {
 long __ftl_clone(long flags, char* stack, int* ptid, int* ctid, char* tls, struct __ftl_thread* t) {
   if (!flags) __ftl_thread_main(t);
   return __builtin_syscall(__FTL_NR_clone, flags, (long)stack, (long)ptid, (long)ctid, (long)tls);
+}
+#endif
+#if !defined(__ftl_host_os__)
+void __ftl_host_main(struct __ftl_thread* t, long sp) {
+  ((long*)t)[-1] = sp;
+  __FTL_XCHG4(&t->tid, (int)__builtin_syscall(__FTL_NR_gettid));
+  __ftl_futex_wake(&t->tid, 1);
+  __ftl_thread_main(t);
 }
 #endif
 static struct __ftl_thread* __ftl_stack_cache;
@@ -265,6 +300,45 @@ static void __ftl_reap_detached(void) {
   __FTL_STORE4(&__ftl_reap_wait, live / 8);
   __ftl_spin_unlock(&__ftl_detached_lock);
 }
+#if !defined(__ftl_host_os__)
+// The C library owns the stack and the thread-locals. All ftlc keeps is a page with the thread's record at the end and,
+// below it, the stack pointer to leave with and the C library's handle.
+static struct __ftl_thread* __ftl_host_create(void* (*fn)(void*), void* arg, long stack, unsigned long* out) {
+  void* memset(void* d, int c, unsigned long n);
+  long size = (long)__FTL_PAGE;
+  char* map = __ftl_stack_reuse(size);
+  if (!map) {
+    long r = __builtin_syscall(__FTL_NR_mmap, 0, size, 3, 0x22, -1, 0);
+    if (r < 0 && r > -4096) return 0;
+    map = (char*)r;
+  }
+  struct __ftl_thread* t = (struct __ftl_thread*)(map + size - 64);
+  memset((char*)t - 64, 0, 128);
+  t->fn = fn;
+  t->arg = arg;
+  t->map = map;
+  t->map_size = size;
+  t->tid = -1;
+  if (out) *out = (unsigned long)t;
+  // Its thread-locals come out of the same mapping, and the smallest stack it accepts differs by system.
+  long attr[8], room = (stack + __ftl_tls_info[1] + 131072 + size - 1) & -size;
+  __ftl_host_call((long)attr, 0, 0, 0, __ftl_host_pthread[1]);
+  __ftl_host_call((long)attr, room, 0, 0, __ftl_host_pthread[2]);
+  __ftl_host_call((long)attr, 1, 0, 0, __ftl_host_pthread[3]);
+  __FTL_XADD4(&__ftl_live_threads, 1);
+  unsigned long all = ~0UL;
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, (long)&t->sigmask, 8);
+  unsigned long mask = t->sigmask;
+  int e = (int)__ftl_host_call((long)&((long*)t)[-2], (long)attr, __ftl_host_start(0), (long)t, __ftl_host_pthread[0]);
+  while (!e && __FTL_LOAD4(&t->tid) == -1) __ftl_futex_wait(&t->tid, -1);
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&mask, 0, 8);
+  __ftl_host_call((long)attr, 0, 0, 0, __ftl_host_pthread[5]);
+  if (!e) return t;
+  __FTL_XADD4(&__ftl_live_threads, -1);
+  __builtin_syscall(__FTL_NR_munmap, (long)map, size);
+  return 0;
+}
+#endif
 struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long stack, unsigned long* out) {
   long tls = __ftl_tls_info[1];
   if (__ftl_detached) __ftl_reap_detached();
@@ -272,6 +346,9 @@ struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long sta
   if (!__ftl_threaded) __FTL_OSB(1), __ftl_sin_share();
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[7]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+#endif
   long align = __ftl_tls_info[3];
 #if defined(__ftl_host_os__)
   long flags = stack, size = (tls + 128 + align + 4095) & ~4095L;

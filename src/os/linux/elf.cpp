@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "backend/backend.h"
+#if defined(FTL_ARCH_A64)
+#include "arch/a64/host_adapter.h"
+#endif
 
 namespace Ftl::Backend {
 
@@ -24,11 +27,19 @@ constexpr StringView elf_interpreter =
     arch_info.arch == Arch::A64 ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
 constexpr usize plt_entry_size = 16, got_entry_size = 8, dynsym_entry_size = 24;
 
+// What __ftl_host_pthread holds, in its order: see src/rt/runtime/threads.c.
+constexpr StringView host_pthread_names[] = {
+    "pthread_create", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate",
+    "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np"};
+
 struct Imports {
     struct One {
         StringView symbol;
-        usize library;
+        usize plt_at = 0;  // the entry or the adapter, from the start of the table
+        Vec<u32> adapter;  // instead of an entry, for a function that takes or returns a struct
+        usize got_at = 0;  // where the adapter loads the address
     };
+    // The functions called, each with a GOT slot, then those for the runtime's own table.
     Vec<StringView> libraries;
     Vec<One> list;
     UnorderedMap<const Function*, usize> index;
@@ -36,26 +47,47 @@ struct Imports {
     Vec<u8> meta;
     u64 hash_at = 0, dynsym_at = 0, dynstr_at = 0, rela_at = 0, dynstr_size = 0;
     Vec<u32> needed;  // .dynstr offsets of the DT_NEEDED sonames
+    usize called = 0, plt_size = 0;
+    i32 pthread_table = -1;
+    bool dynamic = false;
 
-    bool empty() const { return list.empty(); }
-    usize plt_size() const { return list.size() * plt_entry_size; }
-    usize got_size() const { return list.size() * got_entry_size; }
+    bool empty() const { return !dynamic; }
+    usize got_size() const { return called * got_entry_size; }
 };
 
 // Collected before anything is laid out: whether a program imports at all decides its whole file shape.
 Imports collect_imports(const LinkImage& img, const IR::Module& m) {
     Imports im;
+    // The start code left the thread pointer to the loader if the program was to import anything, so it needs one
+    // even when no call is left.
     if (m.host_imports.empty()) return im;
+    im.dynamic = true;
     for (const Reloc& r : img.relocs) {
+        if (!r.func && !r.is_string && r.index >= 0 && usize(r.index) < m.globals.size() && im.pthread_table < 0
+            && m.globals[r.index].name == "__ftl_host_pthread")
+            im.pthread_table = r.index;
         if (r.kind != RelocKind::CallRel32 && r.kind != RelocKind::A64Call26) continue;
         if (!r.func || r.func->text_pos >= 0 || !r.func->undefined) continue;
         auto it = m.host_imports.find(r.func);
         if (it == m.host_imports.end() || !im.index.try_emplace(r.func, im.list.size()).second) continue;
         StringView library = it->second.first == "env" ? StringView("libc.so.6") : StringView(it->second.first);
-        auto at = find(im.libraries, library);
-        im.list.push_back({it->second.second, usize(at - im.libraries.begin())});
-        if (at == im.libraries.end()) im.libraries.push_back(library);
+        if (find(im.libraries, library) == im.libraries.end()) im.libraries.push_back(library);
+        Imports::One one{it->second.second, im.plt_size};
+#if defined(FTL_ARCH_A64)
+        if (auto abi = m.host_abis.find(r.func); abi != m.host_abis.end()) {
+            A64::HostAdapter a = A64::host_adapter(abi->second, one.symbol);
+            one.adapter = std::move(a.code), one.got_at = a.got_at * 4;
+        }
+#endif
+        im.plt_size += one.adapter.empty() ? plt_entry_size : one.adapter.size() * 4;
+        im.list.push_back(std::move(one));
     }
+    im.called = im.list.size();
+    if (im.pthread_table >= 0)
+        for (StringView n : host_pthread_names) im.list.push_back({n});
+    if (StringView libc = "libc.so.6"; im.libraries.empty()
+        || (im.pthread_table >= 0 && find(im.libraries, libc) == im.libraries.end()))
+        im.libraries.push_back(libc);
     return im;
 }
 
@@ -99,8 +131,10 @@ void build_import_meta(Imports& im, u64 at) {
     put(hash_off, u32{1}, u32{nsym}, u32{0});
 
     for (usize k = 0; k < im.list.size(); ++k) {
-        // st_name, st_info = GLOBAL|FUNC, st_other, st_shndx = SHN_UNDEF, st_value, st_size
-        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8{(1 << 4) | 2}, u8{0}, u16{0}, u64{0}, u64{0});
+        // st_name, st_info = GLOBAL|FUNC, st_other, st_shndx = SHN_UNDEF, st_value, st_size. The runtime's own are
+        // WEAK: where a C library older than glibc 2.34 keeps them elsewhere, starting a thread fails, not the program.
+        u8 bind = k < im.called ? 1 : 2;
+        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8((bind << 4) | 2), u8{0}, u16{0}, u64{0}, u64{0});
     }
     std::memcpy(&im.meta[str_off], dynstr.data(), dynstr.size());
 
@@ -111,12 +145,12 @@ void build_import_meta(Imports& im, u64 at) {
     im.rela_at = at + rela_off;
 }
 
-// R_X86_64_JUMP_SLOT / R_AARCH64_JUMP_SLOT against the GOT, once the GOT's address is known.
-void build_import_relocs(Imports& im, u64 got_at) {
+// R_X86_64_JUMP_SLOT / R_AARCH64_JUMP_SLOT against the GOT and the runtime's table, once their addresses are known.
+void build_import_relocs(Imports& im, u64 got_at, u64 table_at) {
     constexpr u32 r_jump_slot = arch_info.arch == Arch::A64 ? 1026 : 7;
     usize rela_off = im.meta.size() - im.list.size() * 24;
     for (usize k = 0; k < im.list.size(); ++k) {
-        u64 slot = got_at + k * got_entry_size, info = (u64(k + 1) << 32) | r_jump_slot;
+        u64 slot = k < im.called ? got_at + k * got_entry_size : table_at + (k - im.called) * 8, info = (u64(k + 1) << 32) | r_jump_slot;
         usize at = rela_off + k * 24;
         std::memcpy(&im.meta[at], &slot, 8);
         std::memcpy(&im.meta[at + 8], &info, 8);
@@ -126,9 +160,11 @@ void build_import_relocs(Imports& im, u64 got_at) {
 // Each entry jumps through its own GOT slot, with no lazy-resolution stub to fall back on: the loader
 // has filled the slot before the program runs.
 Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
-    Vec<u8> plt(im.plt_size(), arch_info.arch == Arch::A64 ? 0 : 0x90);
-    for (usize k = 0; k < im.list.size(); ++k) {
-        usize at = k * plt_entry_size;
+    Vec<u8> plt(im.plt_size, arch_info.arch == Arch::A64 ? 0 : 0x90);
+    for (usize k = 0; k < im.called; ++k) {
+        const Imports::One& one = im.list[k];
+        usize at = one.plt_at + one.got_at;
+        if (!one.adapter.empty()) std::memcpy(&plt[one.plt_at], one.adapter.data(), one.adapter.size() * 4);
         u64 entry = plt_at + at, slot = got_at + k * got_entry_size;
         if constexpr (arch_info.arch == Arch::A64) {
             //   adrp x16, page(slot) ; ldr x17, [x16, lo12(slot)] ; br x17 ; nop
@@ -140,7 +176,13 @@ Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
                           0xf9400000u | (u32((slot & 0xfff) / 8) << 10) | (16 << 5) | 17,
                           0xd61f0000u | (17 << 5),
                           0xd503201fu};
-            std::memcpy(&plt[at], ins, sizeof ins);
+            if (one.adapter.empty()) {
+                std::memcpy(&plt[at], ins, sizeof ins);
+            } else {
+                //   adrp x16, page(slot) ; ldr x16, [x16, lo12(slot)]
+                ins[1] = (ins[1] & ~u32{31}) | 16;
+                std::memcpy(&plt[at], ins, 8);
+            }
         } else {
             //   jmp *disp(%rip)
             i64 disp = i64(slot) - i64(entry + 6);
@@ -397,6 +439,12 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (!target_os_windows) im = collect_imports(img, m);
     if (!im.empty() && img.pie)
         fatal("a program that imports from a shared library cannot be linked with -pie yet: link with -no-pie");
+    if (im.pthread_table >= 0) {
+        Global& table = m.globals[im.pthread_table];
+        table.zero = false;
+        table.data.assign(table.size, 0);
+        table.data[std::size(host_pthread_names) * 8] = 1;
+    }
     const u16 headers = im.empty() ? u16(4 + img.pie + need.relocates() + 2 * need.relro) : elf_phnum_imports;
     const usize meta_off = 64 + headers * 56;
     if (!im.empty()) build_import_meta(im, image_base + meta_off);
@@ -409,7 +457,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (!im.empty()) {
         plt_off = (text_end + 15) & ~usize(15);
         plt_addr = image_base + plt_off;
-        text_end = plt_off + im.plt_size();
+        text_end = plt_off + im.plt_size;
     }
     const u64 segment_align = img.pie ? image_align(m) : page;
     auto next_segment = [&](u64 prev_end, usize off) {
@@ -480,10 +528,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         return addr >= data_addr ? data.data() + (addr - data_addr)
              : addr >= relro_addr ? relro.data() + (addr - relro_addr) : ro.data() + (addr - ro_addr);
     };
-    u64 got_addr = data_addr, import_dynamic_addr = data_addr + im.got_size();
+    [[maybe_unused]] u64 got_addr = data_addr, import_dynamic_addr = data_addr + im.got_size();
     Vec<u8> plt;
     if (!im.empty()) {
-        build_import_relocs(im, got_addr);
         Vec<u8> dynamic = build_dynamic(im, got_addr);
         if (dynamic.size() != import_dynamic_size) fatal("internal: the dynamic section was sized wrong");
         std::memcpy(data.data() + im.got_size(), dynamic.data(), dynamic.size());
@@ -557,6 +604,14 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             std::memcpy(image_at(glob_addr[i]) + r.offset, &v, 8);
         }
     }
+    if (!im.empty()) build_import_relocs(im, got_addr, im.pthread_table < 0 ? 0 : glob_addr[im.pthread_table]);
+    if (!m.host_callbacks.empty())
+        for (usize i = 0; i < m.globals.size(); ++i)
+            if (glob_live[i] && m.globals[i].name == "__ftl_host_callbacks")
+                for (const auto& [f, slot] : m.host_callbacks) {
+                    u64 entry = image_base + text_off + u64(f->text_pos);
+                    std::memcpy(image_at(glob_addr[i]) + slot * 8, &entry, 8);
+                }
     if (tls_init)
         std::memcpy(data.data() + (tcb_addr + 64 - data_addr), data.data() + (tcb_addr - tls_init - data_addr), tls_init);
     for (usize i = 0; i < m.globals.size(); ++i)
@@ -599,7 +654,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         switch (r.kind) {
             case RelocKind::A64Call26: {
                 if (auto it = im.index.find(r.func); it != im.index.end()) {
-                    i64 off = i64(plt_off - text_off + it->second * plt_entry_size) - i64(r.at);
+                    i64 off = i64(plt_off - text_off + im.list[it->second].plt_at) - i64(r.at);
                     if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
                     patch_or(r.at, u32(off >> 2) & 0x3FFFFFF);
                     break;
@@ -627,14 +682,15 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 break;
             }
             case RelocKind::A64TpSub12: {
-                // Counts down from the thread pointer, which is only right for the layout ftlc sets up itself.
-                // Only a program that starts ftlc's threads keeps thread-locals, and importing rules that out.
-                if (!im.empty()) fatal("internal: a thread-local below the loader's thread pointer");
-                u64 below = tcb_addr - glob_addr[r.index];
+                // The code subtracts from the thread pointer, which is right for the layout ftlc sets up itself. The
+                // loader's block is above, as for A64MovTpOff32, so an importing program's code adds instead.
+                constexpr u32 sub_to_add = 0x40000000;
+                u64 below = im.empty() ? tcb_addr - glob_addr[r.index] : glob_addr[r.index] - tls_start + tls_align;
                 u32 w, before;
                 std::memcpy(&w, img.code + r.at, 4);
                 std::memcpy(&before, img.code + r.at - 4, 4);
                 bool high = w >> 22 & 1;
+                if (!im.empty()) before |= sub_to_add, w ^= sub_to_add, std::memcpy(img.code + r.at, &w, 4);
                 if (below >> (high || before >> 22 == 0xD1400000u >> 22 ? 24 : 12)) fatal("internal: thread-local data out of range");
                 if (u32 nop = 0xD503201Fu; high && below < 4096) std::memcpy(img.code + r.at, &nop, 4);
                 else patch_or(r.at, u32(high ? below >> 12 : below & 0xFFF) << 10);
@@ -659,7 +715,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             }
             case RelocKind::CallRel32: {
                 if (auto it = im.index.find(r.func); it != im.index.end()) {
-                    i64 entry = i64(plt_off - text_off + it->second * plt_entry_size);
+                    i64 entry = i64(plt_off - text_off + im.list[it->second].plt_at);
                     patch_i32(r.at, entry - i64(r.at + 4), "text");
                     break;
                 }

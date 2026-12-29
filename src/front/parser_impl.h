@@ -3470,7 +3470,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     usize fp_cands_epoch_ = 0;
     UnorderedMap<Func*, i64> func_ids_;
     Vec<Func*> func_by_id_;
-    static constexpr i64 first_func_id = 16;
+    static constexpr i64 first_func_id = Program::first_fn_id;
     Func* func_of_id(i64 id) const {
         u64 k = u64(id - first_func_id);
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;

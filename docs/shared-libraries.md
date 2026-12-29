@@ -54,24 +54,32 @@ $ readelf -dW app | grep NEEDED
  0x0000000000000001 (NEEDED)  Shared library: [libGLESv2.so.2]
 ```
 
+Threads, whether from `std::thread`, `pthread_create` or `thrd_create`, are started by the system's C library in
+such a program, so that imported functions work on them too. This needs its `pthread_create`: with a glibc older
+than 2.34 that is in `libpthread.so.0`, and unless a library of the program loads that, starting a thread fails.
+
 The library has to be installed where the loader finds it, on the machine that runs the program — the
 executable is no longer self-contained.
 
 ## Limits
 
 - Linux on x86-64 and arm64. macOS dylibs and Windows DLLs have always worked through the same attributes.
-- **Threads FTLC starts itself and imports do not go together.** On x86-64 such a thread gets a thread
-  control block of FTLC's own rather than the system C library's, so an imported function called *on* that
-  thread finds the wrong thread state; calls from the main thread are fine, as are threads the library starts
-  itself, and since FTLC cannot tell at compile time which thread a call will run on, this is not diagnosed.
-  On arm64 the two layouts disagree about which side of the thread pointer the block sits on, which FTLC
-  cannot paper over, so a program that imports and starts its own threads is an error there.
+- **A callback has to be named in the call**, as in `glDebugMessageCallback(on_message, nullptr)`, and take and
+  return only numbers and pointers. A function pointer of FTLC's is otherwise a number, not an address, so a library
+  crashes when it calls one that came out of a variable, was put in a struct or was cast to `void*` first; that is not
+  diagnosed. A null pointer, or an address that came from the library itself, is fine.
+- **A callback on a thread the library started** must not use thread-locals, allocate or print: FTLC's library does not
+  know about that thread. On a thread the program started, anything goes.
+- **Structs by value work on arm64 only.** There a call that passes or returns one goes through an adapter to the
+  system's convention. On x86-64 it is an error, except for a result of more than 16 bytes. On both, a C++ class
+  with a copy constructor or destructor of its own, `__int128` and vector types are errors.
+- **No variadic calls**, such as `SDL_Log`.
 - **Not with `-pie`.** A program that imports is linked at a fixed address; asking for both is an error.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.
 - **`export_name` does nothing on Linux.** A Linux executable exports no dynamic symbols, so a library cannot
-  call back into it by name. Pass a function pointer instead. The attribute works on macOS, Windows and WASI.
+  call back into it by name. The attribute works on macOS, Windows and WASI.
 - **FTLC's own `dlopen` returns null.** A dynamic executable can import the host's and use that:
 
   ```c

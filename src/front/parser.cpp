@@ -255,6 +255,7 @@ Program Parser::run() {
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
+    if (target_os_linux) prog_.fn_by_id = func_by_id_;
     return std::move(prog_);
 }
 

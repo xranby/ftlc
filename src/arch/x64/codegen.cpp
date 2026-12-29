@@ -8386,6 +8386,27 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
         out.a.byte(0xFF), out.a.byte(0xE2);
         return;
     }
+    if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_call") {
+        // push rbp; mov rbp, rsp; and rsp, -16; call r8; leave; ret
+        for (u8 b : {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xE4, 0xF0, 0x41, 0xFF, 0xD0, 0xC9, 0xC3}) out.a.byte(b);
+        return;
+    }
+    if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_start") {
+        // lea rax, [rip + 1]; ret; then, where that points: push rbp, rbx, r12 to r15; sub rsp, 8; mov rsi, rsp; xor ebp, ebp
+        for (u8 b : {0x48, 0x8D, 0x05, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+                     0x41, 0x57, 0x48, 0x83, 0xEC, 0x08, 0x48, 0x89, 0xE6, 0x31, 0xED})
+            out.a.byte(b);
+        if (Function* g = find_function(m, "__ftl_host_main")) out.calls.push_back({out.a.call(), g});
+        for (u8 b : {0x0F, 0x0B}) out.a.byte(b);
+        return;
+    }
+    if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_leave") {
+        // mov rsp, rdi; add rsp, 8; pop r15 to r12, rbx, rbp; xor eax, eax; ret
+        for (u8 b : {0x48, 0x89, 0xFC, 0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D,
+                     0x31, 0xC0, 0xC3})
+            out.a.byte(b);
+        return;
+    }
     if (f->is_runtime && !target_os_windows && (f->name == "__ftl_clone" || f->name == "__ftl_spawn_clone")) {
         const char* child = f->name == "__ftl_clone" ? "__ftl_thread_main" : "__ftl_spawn_child";
         for (u8 b : {0x49, 0x89, 0xCA, 0xB8, 0x38, 0, 0, 0, 0x0F, 0x05, 0x48, 0x85, 0xC0, 0x75, 0x0C, 0x31, 0xED,

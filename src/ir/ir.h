@@ -859,6 +859,18 @@ struct AsmFix {
     char kind;
 };
 
+// How an import takes its arguments, recorded only for one that passes or returns a struct: the IR has
+// just the addresses.
+struct HostParam {
+    enum Kind : u8 { Int, Float, Struct } kind = Int;
+    u8 floats = 0;  // of a struct that is 1 to 4 floats or doubles and nothing else
+    u32 size = 8, align = 8;
+};
+struct HostAbi {
+    HostParam ret;
+    Vec<HostParam> params;
+};
+
 struct Module {
     Vec<Function*> funcs;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
@@ -887,7 +899,10 @@ struct Module {
     bool reactor = false;
     u64 max_memory = 0;
     UnorderedMap<const Function*, Pair<String, String>> host_imports;
+    UnorderedMap<const Function*, HostAbi> host_abis;
     Vec<Pair<Function*, String>> host_exports;
+    // Functions given to a shared library to call, and the slot of the global __ftl_host_callbacks for the address of each.
+    Vec<Pair<Function*, u32>> host_callbacks;
     i64 fn_ids = 0;
     Vec<i32> const_pool;
     UnorderedMap<u64, Vec<i32>> const_pool_index;

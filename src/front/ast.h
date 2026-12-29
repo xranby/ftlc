@@ -768,6 +768,9 @@ struct Program {
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;
     i64 fn_ids = 0;
+    // The functions whose address is taken, by the number that stands for it, less first_fn_id.
+    static constexpr i64 first_fn_id = 16;
+    Vec<Func*> fn_by_id;
     struct WeakInit {
         Var* obj;
         u32 off;

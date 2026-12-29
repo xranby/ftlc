@@ -4428,6 +4428,34 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
             a.ins(w);
         return true;
     }
+    if (!target_os_macos && n == "__ftl_host_call") {
+        a.ins(br(4));
+        return true;
+    }
+    if (!target_os_macos && (n == "__ftl_host_start" || n == "__ftl_host_leave")) {
+        constexpr i32 frame = 160;
+        const bool leave = n == "__ftl_host_leave";
+        if (leave) {
+            a.ins(mov_sp(SP, X0));
+        } else {
+            a.ins(adr(X0, 2 * 4));
+            a.ins(ret());
+            a.ins(ldstp(false, false, 3, FP, LR, SP, -frame));
+        }
+        for (u32 k = 0; k < 10; k += 2) a.ins(ldstp(leave, false, 2, 19 + k, 20 + k, SP, i32(16 + 8 * k)));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(leave, true, 2, 8 + k, 9 + k, SP, i32(96 + 8 * k)));
+        if (leave) {
+            a.ins(movz(1, X0, 0));
+            a.ins(ldstp(true, false, 1, FP, LR, SP, frame));
+            a.ins(ret());
+            return true;
+        }
+        a.ins(mov_sp(1, SP));
+        a.ins(movz(1, FP, 0));
+        emit_call(out, find_function(m, "__ftl_host_main"));
+        a.ins(brk0());
+        return true;
+    }
     if (!target_os_macos && (n == "__ftl_clone" || n == "__ftl_spawn_clone")) {
         a.ins(mov_reg(1, T0, 5));
         a.ins(mov_reg(1, T1, 3));
@@ -4557,12 +4585,6 @@ void Executable::begin(IR::Module& m) {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
         if (opts_.pie) a.ins(ldst_uimm(3, 0, false, T0, T0, 0));
         a.ins(msr_tpidr(T0));
-    } else if (find_function(m, "__ftl_clone")) {
-        // The loader has set the thread pointer, and arm64 puts the TLS block above it rather than below,
-        // so an importing program's thread-local offsets count upwards. A thread ftlc starts gets a block
-        // laid out the other way round, and those offsets would read past its control block.
-        fatal("a program that imports from a shared library cannot start ftlc's own threads on arm64: the "
-              "thread-local layout the loader gives the main thread is not the one ftlc gives its threads");
     }
     a.ins(movz(1, FP, 0));
     a.ins(movz(1, LR, 0));

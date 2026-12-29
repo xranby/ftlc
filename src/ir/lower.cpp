@@ -298,6 +298,8 @@ struct LowerShared {
         return r;
     }
     UnorderedMap<const Var*, i64> section_at{};
+    Var* callback_table = nullptr;
+    UnorderedSet<u32> callbacks{};
 };
 
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
@@ -372,6 +374,13 @@ class Lowerer {
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
+#if defined(FTL_OS_LINUX)
+        if (opts.link && (!linked_shared_libs.empty() || !prog.host_names.empty())) {
+            Var* v = sh.callback_table = arena().make<Var>();
+            v->name = interner().intern("__ftl_host_callbacks"), v->ty = Types::long_type, v->global = true;
+            prog.globals.push_back(v);
+        }
+#endif
         for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
@@ -474,14 +483,36 @@ class Lowerer {
             for (usize k = 0; k < mod.strings.size(); ++k)
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
+#if defined(FTL_OS_LINUX)
+        if (!sh.callbacks.empty()) {
+            Global& table = mod.globals[sh.callback_table->id];
+            table.size = u32(prog.fn_by_id.size() * 8), table.zero = false;
+            table.data.assign(table.size, 0);
+            for (u32 k = 0; k < prog.fn_by_id.size(); ++k) {
+                if (!sh.callbacks.contains(k)) continue;
+                const Func* f = prog.fn_by_id[k];
+                while (f->link) f = f->link;
+                const LowerShared::Node& n = LowerShared::node_of(f);
+                if (!seen[n.index]) continue;
+                Function* w = host_wrapper(n.irf, f);
+                mod.funcs.push_back(w);
+                mod.host_exports.push_back({w, String()});
+                mod.host_callbacks.push_back({w, k});
+            }
+        }
+#endif
         // A call nothing on the command line defines, but a shared library given with -l does: bind it
         // there, the way import_module/import_name would have.
         if (opts.link && !linked_shared_libs.empty())
             for (auto [g, u] : undefined) {
                 Function* irf = LowerShared::node_of(g).irf;
                 if (mod.host_imports.contains(irf) || g->va) continue;
-                if (const SharedLib* lib = shared_lib_defining(irf->name))
+                if (const SharedLib* lib = shared_lib_defining(irf->name)) {
                     mod.host_imports[irf] = {lib->soname, irf->name};
+#if defined(FTL_OS_LINUX)
+                    check_import(mod, irf, g);
+#endif
+                }
             }
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
@@ -684,11 +715,26 @@ class Lowerer {
     Vec<Inst*> setjmps_;
     Vec<Inst*> setjmp_marks_;
 
+    // Whether a call to f will be bound to a shared library.
+    bool from_shared_lib(const Func* f) const {
+#if defined(FTL_OS_LINUX)
+        return !f->body && !f->link && !f->runtime
+            && (prog_.host_names.contains(f)
+                || (!linked_shared_libs.empty() && shared_lib_defining(interner().name(f->name))));
+#else
+        return false;
+#endif
+    }
+    // The system's conventions leave the rest of the register undefined in a result narrower than it, where ftlc's
+    // own functions extend it. So an import returns the whole register, and the caller extends.
+    static bool dirty_result(const Func* f) { return f->ty->base->is_integer() && f->ty->base->size <= 4; }
+
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->name));
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+        if (dirty_result(f) && from_shared_lib(f)) [[unlikely]] irf->ret_ty = Ty::I64, irf->ret_bool = false;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
         if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
@@ -808,6 +854,22 @@ class Lowerer {
         g->imm = id;
         return g;
     }
+#if defined(FTL_OS_LINUX)
+    [[gnu::noinline, gnu::cold]] Inst* callback_address(i64 id, const Function* callee, SrcLoc loc) {
+        const usize k = usize(id - Program::first_fn_id);
+        Func* f = k < prog_.fn_by_id.size() ? prog_.fn_by_id[k] : nullptr;
+        while (f && f->link) f = f->link;
+        if (!f || !host_callable(f))
+            fatal(loc, "'{}' is in a shared library, which cannot call the function passed to it: that must be defined in the "
+                  "program and take and return only numbers and pointers", callee->name);
+        func_of(f);
+        {
+            std::unique_lock<Mutex> lock(sh_.mu);
+            sh_.callbacks.insert(u32(k));
+        }
+        return load(Types::long_type, offset(global_addr(sh_.callback_table->id), i64(k) * 8));
+    }
+#endif
     Inst* var_addr(const Var* v) {
         return sh_.section_at.empty() ? global_addr(v->id) : section_addr(v);
     }
@@ -3163,7 +3225,9 @@ class Lowerer {
                 bool terminate = e->fn == prog_.throw_point && !handlers();
                 Function* callee = func_of(terminate ? prog_.uncaught : e->fn);
                 f_->calls_vec_alloc |= callee->vec_alloc;
-                Inst* c = mark_narrow(f_->new_inst(Op::Call, callee->ret_ty), e->fn->ty->base);
+                const bool imported = from_shared_lib(e->fn), dirty = imported && dirty_result(e->fn);
+                Inst* c = f_->new_inst(Op::Call, callee->ret_ty);
+                if (!dirty) mark_narrow(c, e->fn->ty->base);
                 if (e->bit_offset == Expr::musttail_call) [[unlikely]] mark_musttail(*f_, c, e->loc);
                 if (callee->is_runtime && callee->name == "__ftl_fnptr_raw")
                     c->ty = e->ty->kind == TypeKind::Void ? Ty::None : abi_ty(e->ty);
@@ -3224,11 +3288,16 @@ class Lowerer {
                     c->ops.push_back(zero_of(callee->params[k]));
                 if constexpr (target_has_host_names)
                     if (e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
-                        && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
+                        && args.back()->kind == ExprKind::Comma && (imported || prog_.host_names.contains(e->fn))) {
                         StringView n = interner().name(e->fn->name);
                         fatal(e->loc, "'{}' is imported from the host, which cannot receive variadic arguments: pass only "
                               "its fixed parameters", n);
                     }
+#if defined(FTL_OS_LINUX)
+                if (imported && sh_.callback_table) [[unlikely]]
+                    for (usize k = 0; k < args.size(); ++k)
+                        if (i64 id = named_function(args[k], c->ops[k])) c->ops[k] = callback_address(id, callee, e->loc);
+#endif
                 if (ub_ && san(SanNonnull) && !prog_.fn_nonnull.empty()) [[unlikely]]
                     ub_nonnull_args(e, c);
                 c->callee = callee;
@@ -3258,6 +3327,11 @@ class Lowerer {
                     && !e->fn->ty->base->is_aggregate())
                     return zero_of(abi_ty(e->fn->ty->base) == Ty::F32 ? Ty::F64 : abi_ty(e->fn->ty->base));
                 if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
+                if (dirty) [[unlikely]] {
+                    const Type* t = e->fn->ty->base;
+                    Inst* r = emit(Op::Trunc, Ty::I32, {c});
+                    return t->kind == TypeKind::Bool ? emit(Op::ZExt8, Ty::I32, {r}) : narrow(r, t);
+                }
                 return c;
             }
             case ExprKind::Syscall: {
