@@ -10138,8 +10138,9 @@ void Parser::bridge_host_layouts() {
         while (f->link) f = f->link;
         if (prog_.fn_bridges.contains(f)) continue;
         const Type* t = nullptr;
-        if (!f->body || f->runtime || f->ty->variadic || f->hidden != f->ty->base->is_aggregate()) continue;
+        if (!f->body || f->runtime || f->hidden != f->ty->base->is_aggregate()) continue;
         HostLayout l = worst(f, false, t);
+        if (l != HostLayout::Same && f->ty->variadic) l = HostLayout::Unknown;
         if (l == HostLayout::Bridged) prog_.fn_bridges[f] = host_bridge(f, false);
         else if (l == HostLayout::Unknown && std::ranges::contains(shared_exports_, f)) prog_.unexported[f] = t;
     }

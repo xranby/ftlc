@@ -48,7 +48,7 @@ struct TypeFlags {
     bool param_named : 1 = false, nullp : 1 = false, const_pointee : 1 = false, atomic : 1 = false;
     bool std_vector : 1 = false, std_string : 1 = false, nx : 1 = false, noproto : 1 = false;
     bool fn_const : 1 = false, fn_vol : 1 = false, fn_packs : 1 = false;
-    u8 spare : 1 = 0;
+    bool va_list : 1 = false;  // the type va_list names, on Linux: a char* that a library takes otherwise
     u16 bitw = 0;
 
     u64 word() const { return std::bit_cast<u64>(*this); }
@@ -120,6 +120,11 @@ struct Type : TypeFlags {
     bool bit_unsigned() const { return is_unsigned() || enum_uns; }
     bool is_aggregate() const {
         return kind == TypeKind::Struct || kind == TypeKind::Array;
+    }
+    bool takes_va_list() const {
+        for (const Type* p : params)
+            if (p->va_list) return true;
+        return false;
     }
     bool is_owning() const { return is_string() || is_vector(); }
     bool empty_class() const;
@@ -824,6 +829,8 @@ struct Program {
     UnorderedMap<const Func*, const Type*> unexported;
     // Calls an address in a library with any arguments, for a result that is an integer, a double or a float.
     Func* host_vcall[3] = {};
+    Func* host_va_out = nullptr;
+    Var *own_errno = nullptr, *errno_at = nullptr;  // set if errno is the C library's, at the address in the second
     // The name of a function in a shared library, where it is not the one in the source.
     UnorderedMap<const Func*, String> host_symbols;
     Vec<u32> fn_taken;

@@ -278,6 +278,17 @@ Program Parser::run() {
         drain_lazy();
     }
     if constexpr (target_os_linux) bridge_host_layouts();
+    if (fn_stubs()) {
+        auto runtime_var = [&](StringView n) -> Var* {
+            const Entry* e = lookup(interner().intern(n));
+            return e && e->kind == EntryKind::Var ? static_cast<Var*>(e->p) : nullptr;
+        };
+        prog_.own_errno = runtime_var("errno"), prog_.errno_at = runtime_var("__ftl_errno_at");
+    }
+    if (fn_stubs() && any_of(prog_.funcs, [](const Func* f) { return (f->dispatcher || (!f->body && f->referenced)) && f->ty->takes_va_list(); })) {
+        Override real(fn_, prog_.main ? prog_.main : fn_);
+        if ((prog_.host_va_out = runtime_func("__ftl_va_out"))) use(prog_.host_va_out), drain_lazy();
+    }
     if (fn_stubs() && !shared_output) prog_.roots.push_back(rt("__ftl_host_begin")), drain_lazy();
     if (!fn_taken_.empty() || shared_output)
         if (Func* f = runtime_func("__ftl_host_init")) {

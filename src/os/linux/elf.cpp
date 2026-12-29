@@ -41,7 +41,8 @@ constexpr usize plt_entry_size = 16, got_entry_size = 8, dynsym_entry_size = 24;
 constexpr StringView host_pthread_names[] = {
     "pthread_create", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate",
     "pthread_attr_getstack", "pthread_attr_destroy", "pthread_getattr_np", "pthread_key_create", "pthread_setspecific",
-    "malloc", "free", "realloc", "memalign", "exit", "getauxval", "__cxa_atexit"};
+    "malloc", "free", "realloc", "memalign", "exit", "getauxval", "__cxa_atexit",
+    "setlocale", "nl_langinfo", "environ", "__errno_location"};
 
 struct Imports {
     struct One {
@@ -72,7 +73,7 @@ struct Imports {
         const Function* f;
     };
     Vec<Export> exports;
-    usize soname_at = 0, sym_off = 0;
+    usize soname_at = 0, run_path_at = 0, sym_off = 0;
     usize called = 0, plt_size = 0;
     i32 pthread_table = -1;
     bool dynamic = false;
@@ -91,18 +92,13 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
     if (shared_output)
         for (const auto& [f, name] : m.host_exports)
             if (!name.empty() && f->text_pos >= 0) im.exports.push_back({name, f});
-    for (const Reloc& r : img.relocs) {
-        if (!r.func && !r.is_string && r.index >= 0 && usize(r.index) < m.globals.size() && im.pthread_table < 0
-            && m.globals[r.index].name == "__ftl_host_pthread")
-            im.pthread_table = r.index;
-        if (r.kind != RelocKind::CallRel32 && r.kind != RelocKind::A64Call26) continue;
-        if (!r.func || r.func->text_pos >= 0 || !r.func->undefined) continue;
-        auto it = m.host_imports.find(r.func);
-        if (it == m.host_imports.end() || !im.index.try_emplace(r.func, im.list.size()).second) continue;
+    auto import = [&](const Function* f) {
+        auto it = m.host_imports.find(f);
+        if (it == m.host_imports.end() || !im.index.try_emplace(f, im.list.size()).second) return;
         StringView library = it->second.first == "env" ? StringView("libc.so.6") : StringView(it->second.first);
         if (find(im.libraries, library) == im.libraries.end()) im.libraries.push_back(library);
         Imports::One one{it->second.second, im.plt_size};
-        if (auto abi = m.host_abis.find(r.func); abi != m.host_abis.end()) {
+        if (auto abi = m.host_abis.find(f); abi != m.host_abis.end()) {
             one.variadic = abi->second.variadic;
 #if defined(FTL_ARCH_A64)
             if (abi->second.structs) {
@@ -119,7 +115,17 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
         }
         im.plt_size += one.adapter.empty() ? plt_entry_size : one.adapter.size();
         im.list.push_back(std::move(one));
+    };
+    for (const Reloc& r : img.relocs) {
+        if (!r.func && !r.is_string && r.index >= 0 && usize(r.index) < m.globals.size() && im.pthread_table < 0
+            && m.globals[r.index].name == "__ftl_host_pthread")
+            im.pthread_table = r.index;
+        if (r.kind != RelocKind::CallRel32 && r.kind != RelocKind::A64Call26) continue;
+        if (!r.func || r.func->text_pos >= 0 || !r.func->undefined) continue;
+        import(r.func);
     }
+    for (const auto& [f, slot] : m.host_callbacks)
+        if (f->undefined) import(f);
     im.called = im.list.size();
 #if defined(FTL_OS_LINUX)
     Vec<const Function*> called;
@@ -164,6 +170,7 @@ void build_import_meta(Imports& im, u64 at) {
     for (const Imports::Export& e : im.exports) name_off.push_back(intern(e.name));
     for (StringView lib : im.libraries) im.needed.push_back(intern(lib));
     if (shared_output) im.soname_at = intern(shared_soname);
+    if (!library_run_path.empty()) im.run_path_at = intern(library_run_path);
 
     u32 nsym = u32(name_off.size()) + 1, buckets = u32(im.exports.size()) / 2 + 1;  // index 0 is STN_UNDEF
     usize hash_size = 4 * (2 + buckets + nsym);
@@ -300,6 +307,7 @@ Vec<u8> build_dynamic(const Imports& im, u64 got_at, bool pie, const SharedParts
     };
     Vec<Pair<u64, u64>> d;
     for (u32 off : im.needed) d.push_back({DtNeeded, off});
+    if (im.run_path_at) d.push_back({run_path_first ? 15u : 29u, im.run_path_at});  // DT_RPATH or DT_RUNPATH
     d.push_back({DtHash, im.hash_at});
     d.push_back({DtStrtab, im.dynstr_at});
     d.push_back({DtSymtab, im.dynsym_at});
@@ -678,7 +686,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     }
     // .got.plt and .dynamic have to be writable, so they head the data segment. Their contents need
     // data_addr, which is only settled inside the loop below, so reserve the room and fill it after.
-    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 14 + 5 * shared_output) * 16;
+    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 14 + 5 * shared_output + (im.run_path_at != 0)) * 16;
     if (!im.empty()) data.assign(im.got_size() + import_dynamic_size, 0);
     for (u8 part : {Ro, Relro, Data}) {
         if (part == Relro) {
@@ -835,6 +843,10 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             if (glob_live[i] && callback_table(m, m.globals[i]))
                 for (const auto& [f, slot] : m.host_callbacks) {
                     u64 entry = image_base + text_off + u64(f->text_pos);
+                    if (f->undefined) {
+                        auto it = im.index.find(f);
+                        entry = it == im.index.end() ? 0 : plt_addr + im.list[it->second].plt_at;
+                    }
                     for (const Imports::Entry& e : im.entries)
                         if (e.to == f) entry = plt_addr + e.at;
                     std::memcpy(image_at(glob_addr[i]) + slot * 8, &entry, 8);

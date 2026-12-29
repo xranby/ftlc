@@ -948,7 +948,20 @@ static int __ftl_vscan_rare(const char* f, char* ap, int n, long start) {
   free(slots);
   return r < 0 ? (n ? n : r) : n + r;
 }
-int __ftl_vscan(const char* f, char* ap) { return __ftl_vscan_at(f, ap, __ftl_ipos + __ftl_idrop); }
+#if defined(__linux__)
+void __ftl_va_flat(const char* f, char* ap, long* out, int n, int scan);
+__attribute__((noinline)) static int __ftl_vscan_host(const char* f, char* ap) {
+  long flat[128];
+  __ftl_va_flat(f, ap, flat, 128, 1);
+  return __ftl_vscan_at(f, (char*)flat, __ftl_ipos + __ftl_idrop);
+}
+#endif
+int __ftl_vscan(const char* f, char* ap) {
+#if defined(__linux__)
+  if (__builtin_ftl_with_libraries() && (long)ap < 0) return __ftl_vscan_host(f, ap);
+#endif
+  return __ftl_vscan_at(f, ap, __ftl_ipos + __ftl_idrop);
+}
 static int __ftl_sscan_one(const char* s, const char* f, char* ap) {
   int len = 0;
   for (f++; *f == 'l' || *f == 'h' || *f == 'z' || *f == 'j' || *f == 't' || *f == 'q'; f++)
