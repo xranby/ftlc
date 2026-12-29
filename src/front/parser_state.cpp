@@ -1202,10 +1202,12 @@ bool Parser::class_scoped(u32 sym, EntryKind kind, void* p) const {
 
 [[gnu::noinline]] void Parser::type_below_function(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
     auto& stack = table_[sym];
-    if (!view_filter_ || depth() != 0 || class_body_depth_ || in_runtime()
+    // An enumerator hides it but where only a type is meant, as before ::.
+    const bool enumerator = !stack.empty() && stack.back().kind == EntryKind::EnumConst;
+    if ((!view_filter_ && !(enumerator && static_cast<Type*>(p)->is_struct())) || depth() != 0 || class_body_depth_ || in_runtime()
         || any_of(stack, [&](const Entry& x) { return x.kind == EntryKind::Type && x.p == p; }))
         return;
-    tu_view_decls_[p].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
+    if (view_filter_) tu_view_decls_[p].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
     stack.insert(stack.end() - 1, {kind, 0, p, value, false, cur_ns_});
     if (SrcLoc at = loc.line ? loc : peek().loc(); in_tu_main(at)) tu_local(sym, p, at);
     scopes_[0].push_back(sym);
