@@ -4,8 +4,11 @@
 
 - Shared libraries on Linux, x86-64 and arm64: `-lname` and the `import_module` / `import_name` attributes bind a call to
   a library the system loads at startup, so an ftlc program can call SDL2, GLESv2 and the like. An executable
-  that imports nothing is unchanged. Imported functions can be called on any thread and be given functions to call
-  back, and on arm64 can take and return structs by value. See [shared libraries](shared-libraries.md).
+  that imports nothing is unchanged. Imported functions can be called on any thread, be given functions to call
+  back, be variadic, and take and return structs by value. See
+  [shared libraries](shared-libraries.md).
+- x64-windows: a `bool`, `char` or `short` from an imported function, or for an exported one, is extended by FTLC, since
+  the convention leaves the rest of the register undefined.
 - Out-of-class member definitions are in their class's scope, so the decl-specifier-seq may name a private
   member of it.
 - A concept is no longer hidden by a same-name class template in an enclosing namespace.

@@ -4,6 +4,8 @@
 #include "backend/backend.h"
 #if defined(FTL_ARCH_A64)
 #include "arch/a64/host_adapter.h"
+#elif defined(FTL_OS_LINUX)
+#include "arch/x64/host_adapter.h"
 #endif
 
 namespace Ftl::Backend {
@@ -36,8 +38,9 @@ struct Imports {
     struct One {
         StringView symbol;
         usize plt_at = 0;  // the entry or the adapter, from the start of the table
-        Vec<u32> adapter;  // instead of an entry, for a function that takes or returns a struct
+        Vec<u8> adapter;   // instead of an entry, for a function that takes or returns a struct
         usize got_at = 0;  // where the adapter loads the address
+        bool variadic = false;
     };
     // The functions called, each with a GOT slot, then those for the runtime's own table.
     Vec<StringView> libraries;
@@ -73,13 +76,22 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
         StringView library = it->second.first == "env" ? StringView("libc.so.6") : StringView(it->second.first);
         if (find(im.libraries, library) == im.libraries.end()) im.libraries.push_back(library);
         Imports::One one{it->second.second, im.plt_size};
-#if defined(FTL_ARCH_A64)
         if (auto abi = m.host_abis.find(r.func); abi != m.host_abis.end()) {
-            A64::HostAdapter a = A64::host_adapter(abi->second, one.symbol);
-            one.adapter = std::move(a.code), one.got_at = a.got_at * 4;
-        }
+            one.variadic = abi->second.variadic;
+#if defined(FTL_ARCH_A64)
+            if (abi->second.structs) {
+                A64::HostAdapter a = A64::host_adapter(abi->second, one.symbol);
+                one.adapter.resize(a.code.size() * 4), one.got_at = a.got_at * 4;
+                std::memcpy(one.adapter.data(), a.code.data(), one.adapter.size());
+            }
+#elif defined(FTL_OS_LINUX)
+            if (abi->second.structs) {
+                X64::HostAdapter a = X64::host_adapter(abi->second, one.symbol);
+                one.adapter = std::move(a.code), one.got_at = a.got_at;
+            }
 #endif
-        im.plt_size += one.adapter.empty() ? plt_entry_size : one.adapter.size() * 4;
+        }
+        im.plt_size += one.adapter.empty() ? plt_entry_size : one.adapter.size();
         im.list.push_back(std::move(one));
     }
     im.called = im.list.size();
@@ -164,8 +176,9 @@ Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
     for (usize k = 0; k < im.called; ++k) {
         const Imports::One& one = im.list[k];
         usize at = one.plt_at + one.got_at;
-        if (!one.adapter.empty()) std::memcpy(&plt[one.plt_at], one.adapter.data(), one.adapter.size() * 4);
-        u64 entry = plt_at + at, slot = got_at + k * got_entry_size;
+        if (!one.adapter.empty()) std::memcpy(&plt[one.plt_at], one.adapter.data(), one.adapter.size());
+        [[maybe_unused]] u64 entry = plt_at + at;
+        u64 slot = got_at + k * got_entry_size;
         if constexpr (arch_info.arch == Arch::A64) {
             //   adrp x16, page(slot) ; ldr x17, [x16, lo12(slot)] ; br x17 ; nop
             i64 pages = i64(slot & ~u64{0xfff}) - i64(entry & ~u64{0xfff});
@@ -184,12 +197,17 @@ Vec<u8> build_plt(const Imports& im, u64 plt_at, u64 got_at) {
                 std::memcpy(&plt[at], ins, 8);
             }
         } else {
-            //   jmp *disp(%rip)
-            i64 disp = i64(slot) - i64(entry + 6);
+            //   jmp *disp(%rip), after mov $8, %eax for a variadic function, which that tells how many vector registers
+            //   to expect arguments in, at most. An adapter has the call, all but its displacement.
+            if (one.adapter.empty()) {
+                if (one.variadic) plt[at] = 0xb8, plt[at + 1] = 8, plt[at + 2] = plt[at + 3] = plt[at + 4] = 0, at += 5;
+                plt[at] = 0xff, plt[at + 1] = 0x25;
+                at += 2;
+            }
+            i64 disp = i64(slot) - i64(plt_at + at + 4);
             if (disp != i32(disp)) fatal("the global offset table is too far from the procedure linkage table");
-            plt[at] = 0xff, plt[at + 1] = 0x25;
             u32 d = u32(i32(disp));
-            std::memcpy(&plt[at + 2], &d, 4);
+            std::memcpy(&plt[at], &d, 4);
         }
     }
     return plt;
@@ -199,7 +217,7 @@ Vec<u8> build_dynamic(const Imports& im, u64 got_at) {
     enum : u64 {
         DtNull = 0, DtNeeded = 1, DtPltRelSz = 2, DtPltGot = 3, DtHash = 4, DtStrtab = 5, DtSymtab = 6,
         DtStrSz = 10, DtSymEnt = 11, DtRelaEnt = 9, DtPltRel = 20, DtJmpRel = 23, DtFlags = 30, DtRela = 7,
-        DtFlags1 = 0x6ffffffb, DfBindNow = 8, Df1Now = 1,
+        DtDebug = 21, DtFlags1 = 0x6ffffffb, DfBindNow = 8, Df1Now = 1,
     };
     Vec<Pair<u64, u64>> d;
     for (u32 off : im.needed) d.push_back({DtNeeded, off});
@@ -216,6 +234,8 @@ Vec<u8> build_dynamic(const Imports& im, u64 got_at) {
     // Resolve every PLT slot before main, so the PLT stays a plain indirect jump.
     d.push_back({DtFlags, DfBindNow});
     d.push_back({DtFlags1, Df1Now});
+    // The loader puts the address of its list of libraries here, for a debugger to find.
+    d.push_back({DtDebug, 0});
     d.push_back({DtNull, 0});
     Vec<u8> out(d.size() * 16, 0);
     for (usize k = 0; k < d.size(); ++k) {
@@ -500,7 +520,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     }
     // .got.plt and .dynamic have to be writable, so they head the data segment. Their contents need
     // data_addr, which is only settled inside the loop below, so reserve the room and fill it after.
-    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 13) * 16;
+    const usize import_dynamic_size = im.empty() ? 0 : (im.needed.size() + 14) * 16;
     if (!im.empty()) data.assign(im.got_size() + import_dynamic_size, 0);
     for (u8 part : {Ro, Relro, Data}) {
         if (part == Relro) {

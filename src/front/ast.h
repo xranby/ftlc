@@ -771,6 +771,8 @@ struct Program {
     // The functions whose address is taken, by the number that stands for it, less first_fn_id.
     static constexpr i64 first_fn_id = 16;
     Vec<Func*> fn_by_id;
+    // By the argument that holds the address of the packed ones: 'i' for an integer or pointer, 'f' for a double.
+    UnorderedMap<const Expr*, String> vararg_kinds;
     struct WeakInit {
         Var* obj;
         u32 off;

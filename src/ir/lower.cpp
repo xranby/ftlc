@@ -300,6 +300,7 @@ struct LowerShared {
     UnorderedMap<const Var*, i64> section_at{};
     Var* callback_table = nullptr;
     UnorderedSet<u32> callbacks{};
+    Atomic<bool> callback_lookup{false};
 };
 
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
@@ -484,7 +485,7 @@ class Lowerer {
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
 #if defined(FTL_OS_LINUX)
-        if (!sh.callbacks.empty()) {
+        if (!sh.callbacks.empty() || sh.callback_lookup) {
             Global& table = mod.globals[sh.callback_table->id];
             table.size = u32(prog.fn_by_id.size() * 8), table.zero = false;
             table.data.assign(table.size, 0);
@@ -721,6 +722,8 @@ class Lowerer {
         return !f->body && !f->link && !f->runtime
             && (prog_.host_names.contains(f)
                 || (!linked_shared_libs.empty() && shared_lib_defining(interner().name(f->name))));
+#elif defined(FTL_OS_WINDOWS)
+        return !f->body && !f->link && !f->runtime && prog_.host_names.contains(f);
 #else
         return false;
 #endif
@@ -868,6 +871,37 @@ class Lowerer {
             sh_.callbacks.insert(u32(k));
         }
         return load(Types::long_type, offset(global_addr(sh_.callback_table->id), i64(k) * 8));
+    }
+    // The same for a function pointer that is not known here: looks its number up among the functions it could be. What
+    // is no number is null or an address that came from the library, and is passed as it is.
+    [[gnu::noinline, gnu::cold]] Inst* callback_address_of(Inst* v, const Type* sig) {
+        const usize n = prog_.fn_by_id.size();
+        if (!n) return v;
+        for (u32 k = 0; k < n; ++k) {
+            Func* f = prog_.fn_by_id[k];
+            while (f && f->link) f = f->link;
+            if (!f || f->runtime || !host_callable(f) || !same_registers(f->ty, sig)) continue;
+            func_of(f);
+            std::unique_lock<Mutex> lock(sh_.mu);
+            sh_.callbacks.insert(k);
+        }
+        sh_.callback_lookup.store(true, std::memory_order_relaxed);
+        Inst* k = emit(Op::Sub, Ty::I64, {v, iconst(Program::first_fn_id, Ty::I64)});
+        Inst* known = emit(Op::Ult, Ty::I32, {k, iconst(i64(n), Ty::I64)});
+        Inst* at = emit(Op::Shl, Ty::I64, {emit(Op::Select, Ty::I64, {known, k, iconst(0, Ty::I64)}), iconst(3, Ty::I64)});
+        Inst* entry = load(Types::long_type, emit(Op::Add, Ty::I64, {global_addr(sh_.callback_table->id), at}));
+        return emit(Op::Select, Ty::I64, {known, entry, v});
+    }
+    // ftlc packs variadic arguments in memory and passes their address. The system's conventions pass each as if it had
+    // been declared.
+    [[gnu::noinline, gnu::cold]] void unpack_varargs(const Expr* e, Inst* c) {
+        auto it = prog_.vararg_kinds.find(e->cargs().back());
+        if (it == prog_.vararg_kinds.end() || it->second.contains('?'))
+            fatal(e->loc, "'{}' is in a shared library, and FTLC can call a variadic function there only directly, and with only "
+                  "numbers and pointers for its variable arguments", interner().name(e->fn->name));
+        Inst* packed = take_back(c->ops);
+        for (usize k = 0; k < it->second.size(); ++k)
+            c->ops.push_back(load(it->second[k] == 'f' ? Types::double_type : Types::long_type, offset(packed, i64(k) * 8)));
     }
 #endif
     Inst* var_addr(const Var* v) {
@@ -3286,17 +3320,24 @@ class Lowerer {
                 }
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
+#if defined(FTL_OS_LINUX)
+                if (imported) [[unlikely]] {
+                    if (sh_.callback_table)
+                        for (usize k = 0; k < args.size(); ++k)
+                            if (i64 id = named_function(args[k], c->ops[k]))
+                                c->ops[k] = callback_address(id, callee, e->loc);
+                            else if (is_code_pointer(args[k]->ty) && c->ops[k]->op != Op::Const)
+                                c->ops[k] = callback_address_of(c->ops[k], args[k]->ty->base);
+                    if (e->fn->ty->variadic && args.size() > e->fn->ty->params.size()) unpack_varargs(e, c);
+                }
+#else
                 if constexpr (target_has_host_names)
                     if (e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
-                        && args.back()->kind == ExprKind::Comma && (imported || prog_.host_names.contains(e->fn))) {
+                        && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
                         StringView n = interner().name(e->fn->name);
                         fatal(e->loc, "'{}' is imported from the host, which cannot receive variadic arguments: pass only "
                               "its fixed parameters", n);
                     }
-#if defined(FTL_OS_LINUX)
-                if (imported && sh_.callback_table) [[unlikely]]
-                    for (usize k = 0; k < args.size(); ++k)
-                        if (i64 id = named_function(args[k], c->ops[k])) c->ops[k] = callback_address(id, callee, e->loc);
 #endif
                 if (ub_ && san(SanNonnull) && !prog_.fn_nonnull.empty()) [[unlikely]]
                     ub_nonnull_args(e, c);

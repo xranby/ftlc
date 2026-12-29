@@ -859,16 +859,19 @@ struct AsmFix {
     char kind;
 };
 
-// How an import takes its arguments, recorded only for one that passes or returns a struct: the IR has
-// just the addresses.
+// How an import takes its arguments, recorded only for one that passes or returns a struct, of which the IR has
+// just the address, and for a variadic one.
 struct HostParam {
     enum Kind : u8 { Int, Float, Struct } kind = Int;
-    u8 floats = 0;  // of a struct that is 1 to 4 floats or doubles and nothing else
+    u8 floats = 0;               // arm64: of a struct that is 1 to 4 floats or doubles and nothing else
+    u8 ints = 0, used = 0;       // x86-64: which 8-byte words of a small struct hold an integer, and hold anything
+    bool memory = false;         // x86-64: passed in memory, not in registers
     u32 size = 8, align = 8;
 };
 struct HostAbi {
     HostParam ret;
     Vec<HostParam> params;
+    bool structs = false, variadic = false;
 };
 
 struct Module {

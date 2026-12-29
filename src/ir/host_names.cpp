@@ -13,13 +13,14 @@ static Function* host_wrapper(Function* f, const Func* src) {
     IRBuilder b(*w, w->new_block());
     ThinVec<Inst*> args;
     for (usize k = 0; k < f->params.size(); ++k) {
-        bool narrow = (arch_info.arch == Arch::A64 || target_os_linux) && f->params[k] == Ty::I32;
+        constexpr bool dirty = target_os_linux || target_os_windows;
+        bool narrow = (arch_info.arch == Arch::A64 || dirty) && f->params[k] == Ty::I32;
         Inst* arg = w->new_inst(Op::Arg, narrow ? w->params[k] = Ty::I64 : f->params[k]);
         arg->imm = i64(k);
         w->blocks[0]->insert_at(k, arg);
         if (narrow) arg = b.make(Op::Trunc, Ty::I32, {arg});
-        // Nor does the caller extend an argument narrower than that on Linux, or not by its convention.
-        if (const Type* t = src->ty->params[k]; target_os_linux && t->is_integer() && t->size < 4)
+        // Nor does the caller extend an argument narrower than that, except by the convention of macOS.
+        if (const Type* t = src->ty->params[k]; dirty && t->is_integer() && t->size < 4)
             arg = b.make(t->size == 1 ? (t->is_unsigned() ? Op::ZExt8 : Op::SExt8) : t->is_unsigned() ? Op::ZExt16 : Op::SExt16,
                          Ty::I32, {arg});
         args.push_back(arg);
@@ -61,6 +62,35 @@ static u32 float_members(const Type* t, TypeKind& of) {
     return n <= 4 ? n : 0;
 }
 
+// Notes which 8-byte words of a type of up to 16 bytes hold integers and which hold anything, as the x86-64 convention
+// passes each word in a register of its kind. False if a member is not aligned, which puts the whole in memory.
+static bool word_classes(const Type* t, u32 at, HostParam& p) {
+    if (t->kind == TypeKind::Array) {
+        for (i64 k = 0; k < t->count; ++k)
+            if (!word_classes(t->base, at + u32(k) * t->base->size, p)) return false;
+        return true;
+    }
+    if (t->is_struct() && t->sd) {
+        for (const BaseSpec& b : t->sd->bases)
+            if (!word_classes(b.ty, at + b.offset, p)) return false;
+        for (const Field& f : t->sd->fields) {
+            if (!f.ty->size) continue;
+            if (!f.bit_width) {
+                if (!word_classes(f.ty, at + f.offset, p)) return false;
+                continue;
+            }
+            u32 bit = (at + f.offset) * 8 + f.bit_offset;
+            for (u32 w = bit / 64; w <= (bit + f.bit_width - 1) / 64; ++w) p.ints |= u8(1 << w), p.used |= u8(1 << w);
+        }
+        return true;
+    }
+    if (at % max<u32>(t->align, 1)) return false;
+    const u8 word = u8(1 << at / 8);
+    p.used |= word;
+    if (!t->is_float()) p.ints |= word;
+    return true;
+}
+
 // A class with a destructor of its own is passed by reference whatever the destructor does.
 static bool has_destructor(const Type* t) {
     t = t->elem();
@@ -80,10 +110,14 @@ static void check_import(Module& mod, const Function* irf, const Func* f) {
         const StringView tag = t->is_struct() && t->sd ? interner().name(t->sd->name) : StringView();
         const bool plain = t->is_struct() && t->sd && t->size && !tag.starts_with("__ftl_")
             && trivially_copyable(const_cast<Type*>(t)) && !has_destructor(t);
-        // On x86-64 a large result is returned the way ftlc returns every struct, so that much works there.
-        if (!plain || (arch_info.arch != Arch::A64 && !(result && t->size > 16)))
+        if (plain && arch_info.arch == Arch::X64) {
+            p.kind = HostParam::Struct, p.size = t->size, p.align = t->align;
+            p.memory = t->size > 16 || !word_classes(t, 0, p);
+        }
+        if (!plain || (p.memory && !result && p.align > 16))
             fatal(f->loc, "'{}' is in a shared library, and FTLC cannot {} '{}' by value there: call it through a C function "
                   "of the library that takes a pointer", name(), result ? "take a result of" : "pass", Types::display(t));
+        if (arch_info.arch == Arch::X64) return p;
         p.kind = HostParam::Struct, p.size = t->size, p.align = 1;
         for (const BaseSpec& b : t->sd->bases) p.align = max(p.align, b.ty->align);
         for (const Field& m : t->sd->fields) p.align = max(p.align, max(m.ty->align, m.align));
@@ -94,23 +128,40 @@ static void check_import(Module& mod, const Function* irf, const Func* f) {
     };
     HostAbi abi;
     abi.ret = param(f->ty->base, true);
-    bool structs = abi.ret.kind == HostParam::Struct;
+    abi.structs = abi.ret.kind == HostParam::Struct;
     for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
         const Type* t = f->ty->params[k];
         abi.params.push_back(param(t->kind == TypeKind::Ref && t->copy_in ? t->base : t, false));
-        structs |= abi.params.back().kind == HostParam::Struct;
+        abi.structs |= abi.params.back().kind == HostParam::Struct;
     }
-    if (structs && arch_info.arch == Arch::A64) mod.host_abis[irf] = std::move(abi);
+    abi.variadic = f->ty->variadic;
+    if (abi.structs && abi.variadic)
+        fatal(f->loc, "'{}' is in a shared library, and FTLC cannot call a variadic function there that also passes or returns a "
+              "struct by value", name());
+    if (abi.structs || abi.variadic) mod.host_abis[irf] = std::move(abi);
+}
+
+static bool is_code_pointer(const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; }
+
+// Whether functions of these types take and return their values in the same registers. A pointer of one type often
+// holds a function of another that differs in what it points to.
+static bool same_registers(const Type* a, const Type* b) {
+    auto alike = [](const Type* x, const Type* y) {
+        if (x->kind == TypeKind::Ref || y->kind == TypeKind::Ref) return !(x->kind == TypeKind::Ref ? y : x)->is_float();
+        return x->is_float() ? x->kind == y->kind : !y->is_float();
+    };
+    return a->noproto || b->noproto
+        || (a->params.size() == b->params.size() && alike(a->base, b->base)
+            && std::equal(a->params.begin(), a->params.end(), b->params.begin(), alike));
 }
 
 // The number of the function an argument names, or 0. A function pointer of FTLC's is that number, which a library
 // cannot call.
 static i64 named_function(const Expr* a, const Inst* value) {
-    auto code = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
-    if (code(a->ty) && value->op == Op::Const) return value->imm;
-    while (a->kind == ExprKind::Cast && !code(a->ty)) a = a->a;
+    if (is_code_pointer(a->ty) && value->op == Op::Const) return value->imm;
+    while (a->kind == ExprKind::Cast && !is_code_pointer(a->ty)) a = a->a;
     while (a->kind == ExprKind::Cast) a = a->a;
-    return a->kind == ExprKind::Int && code(a->ty) ? a->ival : 0;
+    return a->kind == ExprKind::Int && is_code_pointer(a->ty) ? a->ival : 0;
 }
 
 // Whether a library can call f: through an entry of its own, that takes numbers and pointers.
