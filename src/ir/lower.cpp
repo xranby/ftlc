@@ -422,11 +422,13 @@ class Lowerer {
             Lowerer l(sh, top);
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
+            for (const auto& [f, to] : prog.fn_bridges) l.func_of(to);
 #if defined(FTL_OS_LINUX)
             for (u32 k : prog.fn_taken)
                 if (const Func* f = host_target(prog, prog.fn_stubs[k]); host_callable(f)) l.func_of(const_cast<Func*>(f));
-            if (!prog.fn_taken.empty() && prog.exc_active && prog.uncaught) l.func_of(prog.uncaught);
-            if (!prog.fn_taken.empty())
+            const bool entries = !prog.fn_taken.empty() || shared_output;
+            if (entries && prog.exc_active && prog.uncaught) l.func_of(prog.uncaught);
+            if (entries)
                 for (Func* f : prog.fn_stubs)
                     if (f->runtime && interner().name(f->name) == "__ftl_host_detach") l.func_of(f);
 #endif
@@ -483,12 +485,17 @@ class Lowerer {
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
 #if defined(FTL_OS_LINUX)
-        if (!prog.fn_taken.empty()) {
+        if (!prog.fn_taken.empty() || shared_output) {
             // Every function pointer's stub leads to an entry with the system's convention, or traps if there can be none.
             Global *table = nullptr, *count = nullptr;
             for (Global& g : mod.globals)
                 if (g.name == "__ftl_host_callbacks") table = &g;
                 else if (g.name == "__ftl_host_callbacks_n") count = &g;
+                else if (shared_output && (g.name == "__ftl_in_shared" || g.name == "__ftl_host_callbacks_at")) {
+                    const i64 v = g.name == "__ftl_in_shared" ? 1 : first_fn_stub;
+                    g.zero = false, g.data.assign(8, 0);
+                    std::memcpy(g.data.data(), &v, 8);
+                }
             EntryNeeds needs;
             for (Function* f : mod.funcs)
                 if (f->is_runtime && f->name == "__ftl_host_enter") needs.enter = f;
@@ -497,6 +504,19 @@ class Lowerer {
                 if (!seen[LowerShared::node_of(prog.uncaught).index]) needs.uncaught = nullptr;
             }
             if (!table || !count || !needs.enter) fatal("internal: the startup of a program with callbacks is missing");
+            // In a shared library the address of a thread-local is not to be computed before `enter` has made the thread's: the
+            // function is not to be inlined where that is called.
+            auto entry_to = [&](Function* irf, const Func* f) {
+                if (!shared_output) return host_wrapper(irf, f, needs);
+                EntryNeeds inner = needs, outer;
+                inner.enter = nullptr, outer.enter = needs.enter;
+                Function* in = host_wrapper(irf, f, inner);
+                in->name = "__ftl_entered." + irf->name;
+                in->attrs |= FnAttr::NoInline;
+                if (needs.flag >= 0) in->global_uses = scan_global_uses(*in, prog.globals.size());
+                mod.funcs.push_back(in);
+                return host_wrapper(in, f, outer);
+            };
             const i64 n = i64(prog.fn_stubs.size());
             table->size = u32(n * 8), table->zero = false;
             table->data.assign(table->size, 0);
@@ -508,16 +528,51 @@ class Lowerer {
                 if (!f->lower_node || !host_callable(f, &abi)) continue;
                 const LowerShared::Node& at = LowerShared::node_of(f);
                 if (!seen[at.index]) continue;
-                Function* w = host_wrapper(at.irf, f, needs);
+                Function* w = entry_to(at.irf, f);
                 if (needs.flag >= 0) w->global_uses = scan_global_uses(*w, prog.globals.size());
                 if (abi.structs) mod.host_abis[w] = std::move(abi);
                 mod.funcs.push_back(w);
                 mod.host_exports.push_back({w, String()});
                 mod.host_callbacks.push_back({w, k});
             }
+            // A shared library's functions are called through an entry too.
+            for (const Func* f : prog.funcs) {
+                if (!shared_output) break;
+                if (!f->body || !f->lower_node || f->runtime || f->cls || f->dispatcher || f->implicit || f->fp_thunk || f->tmpl_inst
+                    || (f->attrs & FnAttr::Internal) || f == prog.main)
+                    continue;
+                StringView name = host_symbol(prog, f);
+                if (name.starts_with("__ftl_") || name.starts_with("main") || name.contains(':') || name.contains('.')) continue;
+                HostAbi abi;
+                const Func* to = host_target(prog, f);
+                if (auto it = prog.unexported.find(f); it != prog.unexported.end()) {
+                    warning(Warn::Export, f->loc, "'{}' is not exported: '{}' is laid out otherwise outside FTLC", interner().name(f->name),
+                            Types::display(it->second));
+                    continue;
+                }
+                if (!host_callable(to, &abi)) {
+                    warning(Warn::Export, f->loc, "'{}' is not exported: it cannot be called with its parameters from outside FTLC",
+                            interner().name(f->name));
+                    continue;
+                }
+                if (!to->lower_node) continue;
+                const LowerShared::Node& at = LowerShared::node_of(to);
+                if (!seen[at.index]) continue;
+                Function* w = entry_to(at.irf, to);
+                w->name = "__ftl_shared." + String(name);
+                if (needs.flag >= 0) w->global_uses = scan_global_uses(*w, prog.globals.size());
+                if (abi.structs) mod.host_abis[w] = std::move(abi);
+                mod.funcs.push_back(w);
+                mod.host_exports.push_back({w, String(name)});
+            }
             for (Function* f : mod.funcs)
-                if (f->is_runtime && f->name == "__ftl_host_init") mod.host_exports.push_back({f, String()});
+                if (f->is_runtime && (f->name == "__ftl_host_init" || f->name == "__ftl_shared_fini")) mod.host_exports.push_back({f, String()});
         }
+#endif
+#if defined(FTL_OS_LINUX)
+        if (!prog.fn_stubs.empty() || !linked_shared_libs.empty())
+            for (Function* f : mod.funcs)
+                if (f->is_runtime && f->name == "__ftl_host_begin") mod.host_exports.push_back({f, String()});
 #endif
         // A call nothing on the command line defines, but a shared library given with -l does: bind it
         // there, the way import_module/import_name would have.
@@ -883,8 +938,8 @@ class Lowerer {
     }
 #if defined(FTL_OS_LINUX)
     void check_callback(i64 id, const Function* callee, SrcLoc loc) {
-        const usize k = usize(id - Program::first_fn_stub) / Program::fn_stub_size;
-        if (id < Program::first_fn_stub || k >= prog_.fn_stubs.size()) return;
+        const usize k = usize(id - first_fn_stub) / Program::fn_stub_size;
+        if (id < first_fn_stub || k >= prog_.fn_stubs.size()) return;
         const Func* f = host_target(prog_, prog_.fn_stubs[k]);
         if (!host_callable(f))
             fatal(loc, "'{}' is in a shared library, which cannot call the function passed to it: that must be defined in the "
@@ -917,7 +972,7 @@ class Lowerer {
             kinds = &it->second;
         }
         Inst* id = c->ops[d->fp_id];
-        const i64 end = Program::first_fn_stub + i64(prog_.fn_stubs.size()) * Program::fn_stub_size;
+        const i64 end = first_fn_stub + i64(prog_.fn_stubs.size()) * Program::fn_stub_size;
         Block *theirs = new_block(), *ours = new_block();
         foreign_done_ = new_block();
         Inst* result = rt->kind == TypeKind::Void ? nullptr : new_alloca(8, 8);

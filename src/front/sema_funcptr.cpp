@@ -100,12 +100,12 @@ i64 Parser::func_id(Func* f, Type* sig) {
     i64& id = func_ids_[f];
     if (!id) {
         const i64 k = i64(func_by_id_.size());
-        id = fn_stubs() ? Program::first_fn_stub + k * Program::fn_stub_size : first_func_id + k;
+        id = fn_stubs() ? first_fn_stub + k * Program::fn_stub_size : first_func_id + k;
         func_by_id_.push_back(f);
         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
     }
     i64 r = id;
-    if (fn_stubs() && !in_runtime() && (!f->cls || f->is_static)) fn_taken_.insert(u32((r - Program::first_fn_stub) / Program::fn_stub_size));
+    if (fn_stubs() && !in_runtime() && (!f->cls || f->is_static)) fn_taken_.insert(u32((r - first_fn_stub) / Program::fn_stub_size));
     if (view != f && func_ids_.try_emplace(view, r).second) addr_taken_[sig_key(sig)].push_back(view);
     return r;
 }

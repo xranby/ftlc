@@ -5,7 +5,38 @@
 
 namespace Ftl {
 
+// Memory a shared library passes on is the system's, that others may free: where its source calls malloc and the like, it
+// means that. What ftlc's own library allocates, and new, stays its own.
+void Parser::use_system_memory() {
+    static constexpr StringView own[] = {"malloc", "free", "calloc", "realloc", "reallocarray", "aligned_alloc", "memalign",
+                                         "posix_memalign", "strdup", "strndup", "realpath", "getcwd", "exit", "getline",
+                                         "getdelim", "asprintf", "vasprintf"},
+                                never[] = {"open_memstream", "scandir"};
+    UnorderedMap<u32, u32> names;
+    for (StringView n : own) names[interner().intern(n)] = interner().intern("__ftl_sh_" + String(n));
+    if (!cxx())
+        for (StringView n : never) names[interner().intern(n)] = 0;
+    for (usize k = max<usize>(user_start_, 1); k + 1 < toks_.size(); ++k) {
+        if (toks_[k].kind != Tok::Ident) continue;
+        auto it = names.find(toks_[k].sym);
+        if (it == names.end()) continue;
+        const Tok before = toks_[k - 1].kind, after = toks_[k + 1].kind;
+        // A call, or a function given as an argument or a value; not a member or a declaration.
+        const bool scoped = before == Tok::ColonColon && k > 1 && toks_[k - 2].kind == Tok::Ident && interner().name(toks_[k - 2].sym) != "std";
+        const bool call = after == Tok::LParen && before != Tok::Dot && before != Tok::Arrow && before != Tok::Ident && before != Tok::Star
+            && before != Tok::Amp && before != Tok::Gt && !scoped && before != Tok::KwVoid && before != Tok::KwInt && before != Tok::KwLong && before != Tok::KwChar;
+        const bool value = (before == Tok::LParen || before == Tok::Comma || before == Tok::Assign)
+            && (after == Tok::RParen || after == Tok::Comma || after == Tok::Semi);
+        if (!call && !value) continue;
+        if (!it->second)
+            fatal(toks_[k].loc(), "FTLC does not support '{}' in a shared library: the memory it passes on is not the system's",
+                  interner().name(toks_[k].sym));
+        toks_[k].sym = it->second;
+    }
+}
+
 Program Parser::run() {
+    if (shared_output) use_system_memory();
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {
@@ -138,7 +169,6 @@ Program Parser::run() {
         prog_.ubsan = rt(HookId::rt_ubsan);
         drain_lazy();
     }
-    if constexpr (target_os_linux) bridge_host_layouts();
     // The first use may have been in an unevaluated operand.
     for (Func* f : prog_.host_vcall)
         if (f && !f->body) {
@@ -146,7 +176,22 @@ Program Parser::run() {
             use(f);
             drain_lazy();
         }
-    if (!fn_taken_.empty())
+    if (shared_output) {
+        for (Func* f : Vec<Func*>(prog_.funcs)) {
+            if (!f->body || f->runtime || f->cls || f->dispatcher || f->implicit || f->fp_thunk || f->tmpl_inst || (f->attrs & FnAttr::Internal)
+                || interner().name(f->name).contains("__ftl_"))
+                continue;
+            prog_.roots.push_back(f);
+            shared_exports_.push_back(f);
+            if (f->extern_c || !(cxx() || unit_langs_) || f->c_linkage == 1) continue;
+            if (String m = mangle_function(f); !m.empty()) prog_.host_symbols[f] = std::move(m);
+        }
+        prog_.roots.push_back(rt("__ftl_shared_fini"));
+        drain_lazy();
+    }
+    if constexpr (target_os_linux) bridge_host_layouts();
+    if (fn_stubs() && !shared_output) prog_.roots.push_back(rt("__ftl_host_begin")), drain_lazy();
+    if (!fn_taken_.empty() || shared_output)
         if (Func* f = runtime_func("__ftl_host_init")) {
             use(f);
             prog_.roots.push_back(f);

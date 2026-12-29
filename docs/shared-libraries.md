@@ -44,7 +44,7 @@ and FTLC does not say that it did.
 
 ## What changes in the output
 
-An executable that imports nothing is static, as before, laid out byte for byte the same. One that imports is
+An executable that imports nothing is static, as before. One that imports is
 dynamic: an interpreter, a `DT_NEEDED` per library, and a procedure linkage table whose entries the loader
 fills before `main`, since FTLC asks for `BIND_NOW` rather than lazy binding.
 
@@ -57,6 +57,25 @@ $ readelf -dW app | grep NEEDED
 Threads, whether from `std::thread`, `pthread_create` or `thrd_create`, are started by the system's C library in
 such a program, so that imported functions work on them too. This needs its `pthread_create`: with a glibc older
 than 2.34 that is in `libpthread.so.0`, and unless a library of the program loads that, starting a thread fails.
+
+## Making one
+
+```sh
+ftlc -shared -O3 -o libname.so a.c b.cpp      # also from .o files, with -Wl,-soname,libname.so.1 and -l
+```
+
+makes a library for x86-64 or arm64 Linux that any program can link with or load, whatever compiled it. It exports every
+function with external linkage; `visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
+names, and one with a `std::string` or `std::vector` takes that of libstdc++. What cannot be called from outside is left out
+with a `-Wexport` warning: variadic functions, and those with another type that only FTLC lays out so. Member
+functions, templates and variables are not exported.
+
+- It has FTLC's own C and C++ runtime in it, with its own `errno` and `stdout`. Its own calls of `malloc`, `free`,
+  `strdup`, `getline`, `exit` and the like are the system's, so memory can be passed on and freed by others. A `FILE*`
+  cannot be passed on.
+- Constructors run as it is loaded, destructors as the program ends. It cannot be unloaded.
+- Its function pointers are in a range of addresses that follows from its name. Should two libraries have the same,
+  the second says so as it is loaded and the program ends; `-Wl,-soname` gives it another.
 
 ## C++ libraries
 
@@ -98,8 +117,10 @@ executable is no longer self-contained.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.
-- **`export_name` does nothing on Linux.** A Linux executable exports no dynamic symbols, so a library cannot
-  call back into it by name. The attribute works on macOS, Windows and WASI.
+- **`export_name` does nothing on Linux.** An executable exports no dynamic symbols, so a library cannot call back into it
+  by name. The attribute works on macOS, Windows and WASI.
+- **A struct cannot be passed by value through a function pointer that came from a library**, such as from `dlsym`. That is
+  not diagnosed. Calling the function by name works.
 - **FTLC's own `dlopen` returns null.** A dynamic executable can import the host's and use that:
 
   ```c

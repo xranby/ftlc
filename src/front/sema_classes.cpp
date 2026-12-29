@@ -8583,13 +8583,17 @@ void Parser::bridge_host_layouts() {
                   interner().name(f->name), Types::display(t));
         if (l == HostLayout::Bridged) host_bridge(f, true);
     }
-    for (u32 k : Vec<u32>(fn_taken_.begin(), fn_taken_.end())) {
-        Func* f = func_by_id_[k];
+    Vec<Func*> given;
+    for (u32 k : fn_taken_) given.push_back(func_by_id_[k]);
+    if (shared_output) given.insert(given.end(), shared_exports_.begin(), shared_exports_.end());
+    for (Func* f : given) {
         while (f->link) f = f->link;
+        if (prog_.fn_bridges.contains(f)) continue;
         const Type* t = nullptr;
-        if (f->body && !f->runtime && !f->ty->variadic && f->hidden == f->ty->base->is_aggregate()
-            && worst(f, false, t) == HostLayout::Bridged)
-            prog_.fn_bridges[f] = host_bridge(f, false);
+        if (!f->body || f->runtime || f->ty->variadic || f->hidden != f->ty->base->is_aggregate()) continue;
+        HostLayout l = worst(f, false, t);
+        if (l == HostLayout::Bridged) prog_.fn_bridges[f] = host_bridge(f, false);
+        else if (l == HostLayout::Unknown && std::ranges::contains(shared_exports_, f)) prog_.unexported[f] = t;
     }
     drain_lazy();
 }

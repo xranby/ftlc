@@ -246,6 +246,13 @@ struct Image {
     }
 };
 
+void load_tls_slot(Asm& a, FuncCode& out, Reg d) {
+    a.rip_rel = true;
+    a.rm({0x8B}, d, Mem{NoReg, NoReg, 1, 0}, true);
+    a.rip_rel = false;
+    out.abs.push_back({u32(a.last_abs_disp), tls_slot, 0, false, false, false, false, false, true});
+}
+
 constexpr i32 park_xmm_tmp = -128;
 constexpr i32 park_xs = -96;
 constexpr i32 park_vconst = -64;
@@ -398,6 +405,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static constexpr int tcb_prefix = fs_prefix;
     static constexpr Mem tcb_canary{NoReg, NoReg, 1, 0x28}, tcb_self{};
 #endif
+    void thread_pointer(Reg d) {
+        if (!shared_output) return a_.rm({0x8B}, d, tcb_self, true, false, tcb_prefix);
+        load_tls_slot(a_, out_, d);
+        a_.rm({0x8B}, d, Mem{d, NoReg, 1, 0}, true, false, fs_prefix);
+    }
     Unique<AliasInfo> ai_;
     Asm& a_;
     static bool own(const Function& f, bool program, u64 bit) { return isa_of(program ? bit : 0, f) & bit; }
@@ -1870,7 +1882,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (e != u) skip_[e->id] = Fold::Rmw;
     }
     void fold_tls_addresses() {
-        if (!has_tls_ || target_os_windows) return;
+        if (!has_tls_ || target_os_windows || shared_output) return;
         auto only_accesses = [&](auto& self, Inst* a) -> bool {
             for (Inst* u : uses_[a->id]) {
                 if (u->ops[0] != a || (u->ops.size() > 1 && u->ops[1] == a)) return false;
@@ -4195,7 +4207,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 bytes({0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0});
                 a_.mov_rr(RBX, R11, true);
                 return;
-            case AsmOp::ThreadPtr: a_.rm({0x8B}, RAX, tcb_self, true, false, tcb_prefix); return;
+            case AsmOp::ThreadPtr: thread_pointer(RAX); return;
             case AsmOp::ReturnAddr: a_.mov_rm(RAX, frame_mem(8), true); return;
             case AsmOp::Fenv: {
                 static constexpr u8 enc[8][3] = {{0x0F, 0xAE, 0x1F}, {0x0F, 0xAE, 0x17}, {0xD9, 0x3F, 0x90},
@@ -7175,7 +7187,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     load_base(d, i);
                     return finish(i, d);
                 }
-                a_.rm({0x8B}, d, tcb_self, true, false, tcb_prefix);
+                thread_pointer(d);
                 a_.rr({0x81}, 0, d, true);
                 out_.abs.push_back({u32(a_.here()), i32(i->imm), 0, false, true});
                 a_.u32le(0);
@@ -8416,6 +8428,14 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
         for (u8 b : {0x0F, 0x0B}) out.a.byte(b);
         return;
     }
+    if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_set_tp") {
+        if (shared_output) {
+            load_tls_slot(out.a, out, RAX);
+            out.a.rm({0x89}, RDI, Mem{RAX, NoReg, 1, 0}, true, false, 0x64);
+        }
+        out.a.byte(0xC3);
+        return;
+    }
     if (f->is_runtime && !target_os_windows && f->name == "__ftl_host_leave") {
         // mov rsp, rdi; add rsp, 8; pop r15 to r12, rbx, rbp; xor eax, eax; ret
         for (u8 b : {0x48, 0x89, 0xFC, 0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D,
@@ -8475,6 +8495,7 @@ void Executable::begin(IR::Module& m) {
     s_->img.optimize = opts_.optimize && !m.optimize_size;
     s_->img.link.tcb = add_tcb_global(m);
     s_->img.link.pie = opts_.pie;
+    if (shared_output) add_tls_slot(m);
     if (opts_.stack_protector) opts_.stack_chk_fail = find_function(m, "__stack_chk_fail");
     s_->memo_calls.clear();
     if (memo_on)
@@ -8681,6 +8702,19 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         img.a.mov_rr(RDI, RAX, false);
         img.add_call(img.a.call(), exit_fn);
         return img.a.ud2();
+    }
+    if (shared_output) {
+        // Called by the loader: sub rsp, 8; init; xor edi, edi; xor esi, esi; xor edx, edx; main; add rsp, 8; ret
+        for (u8 b : {0x48, 0x83, 0xEC, 0x08}) img.a.byte(b);
+        img.add_call(img.a.call(), find_function(m, "__ftl_host_init"));
+        for (u8 b : {0x31, 0xFF, 0x31, 0xF6, 0x31, 0xD2}) img.a.byte(b);
+        if (m.main) img.add_call(img.a.call(), m.main);
+        for (u8 b : {0x48, 0x83, 0xC4, 0x08, 0xC3}) img.a.byte(b);
+        return;
+    }
+    if (Function* first = find_function(m, "__ftl_host_begin")) {
+        img.a.mov_rr(RDI, RDX, true);
+        img.add_call(img.a.call(), first);
     }
     auto address = [&](Reg r, i32 g) {
         img.a.rip_rel = true;

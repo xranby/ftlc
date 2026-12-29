@@ -654,7 +654,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"RESOLVE_BENEATH", 0x08}, {"RESOLVE_IN_ROOT", 0x10}, {"RESOLVE_CACHED", 0x20}, {"SYS_openat2", 437},
         {"__NR_openat2", 437},
 #if defined(FTL_OS_LINUX)
-        {"SPLICE_F_MOVE", 1}, {"SPLICE_F_NONBLOCK", 2}, {"SPLICE_F_MORE", 4}, {"SPLICE_F_GIFT", 8},
+        {"ICMP_MINLEN", 8}, {"SPLICE_F_MOVE", 1}, {"SPLICE_F_NONBLOCK", 2}, {"SPLICE_F_MORE", 4}, {"SPLICE_F_GIFT", 8},
 #endif
 #if !defined(FTL_OS_WASI)
         {"CLOSE_RANGE_UNSHARE", 2}, {"CLOSE_RANGE_CLOEXEC", 4},
