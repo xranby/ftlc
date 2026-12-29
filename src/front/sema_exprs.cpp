@@ -3134,6 +3134,12 @@ Expr* Parser::pin_address(Expr*& e, SrcLoc loc) {
     return set;
 }
 
+// Through a pointer, as *(T**)&m is, a const member may be written: that stays different from m itself.
+static bool names_const_member(const Expr* e) {
+    if (e->kind != ExprKind::Member || !e->a->ty->is_class() || !e->a->ty->sd->const_fields) return false;
+    return any_of(e->a->ty->sd->fields, [&](const Field& f) { return f.is_const && f.offset == e->ival; });
+}
+
 Expr* Parser::deref(Expr* e, SrcLoc loc) {
     if (in_pattern_ && (reads_dependent(e) || unref(e->ty)->kind == TypeKind::Dep || unref(e->ty)->kind == TypeKind::TParam))
         return dependent_value_ref(loc);
@@ -3157,7 +3163,8 @@ Expr* Parser::deref(Expr* e, SrcLoc loc) {
         fatal(loc, "dereferencing 'void*'");
     }
     if (e->kind == ExprKind::AddrOf && same_type(e->a->ty, e->ty->base)
-        && !(cxx() && ((e->ty->pcv | e->ty->base->cv) & ~e->a->ty->cv & (Type::cv_const | Type::cv_volatile))))
+        && !(cxx() && ((e->ty->pcv | e->ty->base->cv) & ~e->a->ty->cv & (Type::cv_const | Type::cv_volatile)))
+        && !(cxx() && names_const_member(e->a)))
         return e->a;
     return at_operator(pointee_obj(e->ty->base, e), ExprKind::Deref, loc);
 }
