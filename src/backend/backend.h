@@ -160,8 +160,20 @@ Vec<Pair<const char*, String>> dwarf_sections(
     const LinkImage& img, u64 text, const IR::Module& m, const Vec<u64>& glob_addr
 );
 
+// In a shared library: holds where the loader put, from the thread pointer, the one word a thread has for the library.
+inline i32 tls_slot = -1;
+inline void add_tls_slot(IR::Module& m) {
+    IR::Global g;
+    g.name = "__ftl_tls_slot", g.size = 8, g.align = 8, g.zero = false, g.data.assign(8, 0);
+    tls_slot = i32(m.globals.size());
+    m.globals.push_back(std::move(g));
+}
+
 inline i32 add_tcb_global(IR::Module& m) {
-    if (target_os_unix && !glibc_bridge && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
+    if (target_os_unix && !glibc_bridge && none_of(m.funcs, [](const auto* f) {
+            // The second is there when a shared library may call in, on a thread of its own.
+            return f->name == "__ftl_clone" || f->name == "__ftl_host_init";
+        }))
         for (auto& g : m.globals) g.tls = false;
     IR::Global tcb;
     tcb.name = "__ftl_tcb";

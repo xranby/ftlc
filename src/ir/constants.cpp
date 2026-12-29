@@ -1,6 +1,7 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
+#include "driver/shared_lib.h"
 #include "ir/passes.h"
 
 #include <cstring>
@@ -514,6 +515,9 @@ void fold_unwritten_globals(Module& m) {
     for (usize g = 0; g < n; ++g) {
         const auto& name = m.globals[g].name;
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
+        // The linker fills this in for a program that imports from a shared library. In any other it stays zero,
+        // and what depends on it folds away.
+        if ((name == "__ftl_host_pthread" || name == "__ftl_host_callbacks") && (!m.host_imports.empty() || shared_output)) written[g] = taken[g] = 1;
         if (glibc_bridge && name == "__ftl_glibc_bridge_dlsym") written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].tls) taken[g] = 1;

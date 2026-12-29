@@ -176,7 +176,8 @@ i64 Parser::func_id(Func* f, Type* sig) {
 #if FTLC_CUDA
         id = Cuda::device() && !Cuda::own_names.empty() ? program_number(f) : first_func_id + i64(func_by_id_.size());
 #else
-        id = first_func_id + i64(func_by_id_.size());
+        const i64 k = i64(func_by_id_.size());
+        id = fn_stubs() ? first_fn_stub + k * Program::fn_stub_size : first_func_id + k;
 #endif
         func_by_id_.push_back(f);
         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
@@ -185,6 +186,7 @@ i64 Parser::func_id(Func* f, Type* sig) {
 #endif
     }
     i64 r = id;
+    if (fn_stubs() && !in_runtime() && (!f->cls || f->is_static)) fn_taken_.insert(u32((r - first_fn_stub) / Program::fn_stub_size));
     if (view != f && func_ids_.try_emplace(view, r).second) addr_taken_[sig_key(sig)].push_back(view);
     return r;
 }
@@ -379,6 +381,17 @@ Func* Parser::dispatcher_for(Type* fty, bool wrapper, bool noproto) {
     d->is_noexcept = wrapper && fty->nx;
     if (sret) d->params[0]->name = sym_ret_;
     if (d->ty->variadic) d->params.push_back(d->va = new_var(0, ptr(char_type))), d->locals.push_back(d->va);
+    // One that may hold a library's address and that __ftl_fnptr_raw cannot call: see Lowerer::foreign_call.
+    if (!wrapper && !sret && fn_stubs()) {
+        usize floats = usize(std::ranges::count_if(fty->params, [](const Type* p) { return p->is_float(); }));
+        if (fty->variadic || floats > 8 || fty->params.size() - floats > 5) {
+            const Type* r = fty->base;
+            const int kind = !r->is_float() ? 0 : r->size == 8 ? 1 : 2;
+            static const char* const names[] = {"__ftl_host_vcall", "__ftl_host_vcall_d", "__ftl_host_vcall_f"};
+            if (!prog_.host_vcall[kind])
+                if (Func* v = runtime_func(names[kind])) use(v), prog_.host_vcall[kind] = v;
+        }
+    }
     fp_dispatchers_[key] = {.fn = d, .fty = fty, .built_fns = SIZE_MAX, .built_cls = SIZE_MAX, .wrapper = wrapper, .noproto = noproto,
                             .user_call = !in_runtime()};
     return d;
@@ -2136,11 +2149,12 @@ bool Parser::build_fn_dispatchers() {
             return upcast(v, cls);
         };
         auto& cls = wrapper_users_[info.wrapper ? wrap_key(info.fty) : sk];
+        // A shared library may hand out its functions in a struct, that no cast shows.
 #if !FTLC_CUDA
-        bool from_data = asm_code_addrs_ || loads_libraries() || fp_raw_.contains(sk);
+        bool from_data = fn_stubs() || asm_code_addrs_ || loads_libraries() || fp_raw_.contains(sk);
 #endif
 #if FTLC_CUDA
-        bool from_data = asm_code_addrs_ || loads_libraries() || among(raw_keys);
+        bool from_data = fn_stubs() || asm_code_addrs_ || loads_libraries() || among(raw_keys);
 #endif
         bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
         usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
@@ -2258,7 +2272,7 @@ bool Parser::build_fn_dispatchers() {
             raw &= ints <= 5 && floats <= 8;
             i64 span = 0;
             for (Func* f : *all) span = max(span, func_ids_[f]);
-            table = raw && !info.wrapper && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
+            table = raw && !fn_stubs() && !info.wrapper && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
         }
         d->rare.own().fp_table.clear();
         auto unknown = [](const Func* f) { return !f->body && f->ty->noproto; };

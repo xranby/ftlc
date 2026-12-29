@@ -47,7 +47,7 @@ does not support gives one error (the few noted below throw at run time instead)
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
-- A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
+- A function pointer holds a small number, not a code address (but see [callbacks](shared-libraries.md#callbacks)). Assembly that calls through one, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
   file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet.
 - Machine code made at run time (a JIT) is callable through a cast pointer with up to 5 integer and 8

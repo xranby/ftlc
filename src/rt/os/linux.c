@@ -192,7 +192,41 @@ int __ftl_gettid(void) {
   if (!__ftl_tid) __ftl_tid = (int)__builtin_syscall(__FTL_NR_gettid);
   return __ftl_tid;
 }
+#define __FTL_THREAD_ROOM (((long)(sizeof(struct __ftl_thread) + 64 + 127) & ~127L) - 64)
 int __ftl_live_threads = 1;
+#if !defined(__ftl_host_os__)
+// These three are written by hand in each code generator; their bodies here only tell the optimizer what they touch.
+// Calls fn, an address in the system's C library.
+__attribute__((noinline)) long __ftl_host_call(long a, long b, long c, long d, long fn) {
+  return __builtin_syscall(__FTL_NR_futex, a, b, c, d, fn);
+}
+// Memory that a library may free, or has allocated.
+void* __ftl_host_malloc(unsigned long n) { return (void*)__ftl_host_call((long)n, 0, 0, 0, __ftl_host_pthread[9]); }
+void __ftl_host_free(void* p) { __ftl_host_call((long)p, 0, 0, 0, __ftl_host_pthread[10]); }
+// Calls fn with what goes in the integer and in the floating-point registers and the n words that go on the stack. By hand
+// too, and all the same but for where the caller looks for the result.
+__attribute__((noinline)) long __ftl_host_vcall(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return __builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
+__attribute__((noinline)) double __ftl_host_vcall_d(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return (double)__builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
+__attribute__((noinline)) float __ftl_host_vcall_f(long fn, const long* ints, const double* floats, const long* stack, long n) {
+  return (float)__builtin_syscall(__FTL_NR_futex, fn, (long)ints, (long)floats, (long)stack, n);
+}
+void __ftl_host_main(struct __ftl_thread* t, long sp);
+// Sets this thread's pointer to the library's thread-locals, which is all the system keeps for it: also written by hand.
+__attribute__((noinline)) void __ftl_host_set_tp(long tcb) { __builtin_syscall(__FTL_NR_futex, tcb); }
+struct __ftl_thread* __ftl_host_block(int foreign);
+// The address for the C library to start a thread at. It saves the registers that library expects kept and calls
+// __ftl_host_main with the stack pointer they are at.
+__attribute__((noinline)) long __ftl_host_start(long which) {
+  if (which == 99) __ftl_host_main(0, 0);
+  return __builtin_syscall(__FTL_NR_getpid);
+}
+// Returns from there to the C library, however deep the thread is, so that it can clean up its own state.
+__attribute__((noinline)) void __ftl_host_leave(long sp) { __builtin_syscall(__FTL_NR_exit, sp); }
+#endif
 __thread void (*__ftl_exit_notes_run)(void);
 void __ftl_thread_exit(void* r) {
   struct __ftl_thread* t = __ftl_self_thread;
@@ -213,6 +247,17 @@ void __ftl_thread_exit(void* r) {
   __ftl_spare_put_all_at_exit();
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[16]) {
+    unsigned long all = ~0UL;
+    __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
+    long sp = ((long*)t)[-1];
+    int* tid = &t->tid;
+    __FTL_XCHG4(tid, 0);
+    __ftl_futex_wake(tid, 0x7fffffff);
+    __ftl_host_leave(sp);
+  }
+#endif
   if (__builtin_ftl_glibc_bridge()) __builtin_ftl_glibc_bridge_leave(t, r);
   for (;;) __builtin_syscall(__FTL_NR_exit, 0);
 }
@@ -228,6 +273,21 @@ void __ftl_thread_main(struct __ftl_thread* t) {
 long __ftl_clone(long flags, char* stack, int* ptid, int* ctid, char* tls, struct __ftl_thread* t) {
   if (!flags) __ftl_thread_main(t);
   return __builtin_syscall(__FTL_NR_clone, flags, (long)stack, (long)ptid, (long)ctid, (long)tls);
+}
+#endif
+#if !defined(__ftl_host_os__)
+// Apart from what calls __ftl_host_block, as are others below: the address of a thread-local may be computed as early as
+// the function starts, and is not known before that.
+__attribute__((noinline)) static void __ftl_host_run(struct __ftl_thread* t, long sp);
+void __ftl_host_main(struct __ftl_thread* t, long sp) {
+  if (__ftl_in_shared) __ftl_host_block(0);
+  __ftl_host_run(t, sp);
+}
+static void __ftl_host_run(struct __ftl_thread* t, long sp) {
+  ((long*)t)[-1] = sp;
+  __FTL_XCHG4(&t->tid, (int)__builtin_syscall(__FTL_NR_gettid));
+  __ftl_futex_wake(&t->tid, 1);
+  __ftl_thread_main(t);
 }
 #endif
 static struct __ftl_thread* __ftl_stack_cache;
@@ -261,6 +321,250 @@ static char* __ftl_stack_reuse(long size) {
   __ftl_spin_unlock(&__ftl_detached_lock);
   return map;
 }
+#if !defined(__ftl_host_os__)
+// A function pointer in a program that loads shared libraries is an address, of a stub that jumps to an entry for the
+// library to call: the compiler numbers them from 0x10000, below anything the system maps by itself, and fills in the
+// entries, or 0 for a function that has none.
+long __ftl_host_callbacks[1 << 18];
+long __ftl_host_callbacks_n;
+long __ftl_host_callbacks_at;
+static unsigned __ftl_host_key;  // plus 1
+__thread int __ftl_host_known;
+// Gives back what a thread that ftlc did not start has, as it ends. What is freed is forgotten too, as another of the
+// thread's destructors may still call back.
+__attribute__((noinline)) static void __ftl_host_forget(void) {
+  void* memset(void* d, int c, unsigned long n);
+  __ftl_tls_fini();
+  __ftl_tls_dtors();
+  if (__ftl_exit_notes_run) __ftl_exit_notes_run();
+  __ftl_free_later(0);
+  if (__ftl_alloca_base) __builtin_syscall(__FTL_NR_munmap, (long)__ftl_alloca_base, __ftl_alloca_cap);
+  __ftl_alloca_base = 0, __ftl_alloca_top = __ftl_alloca_cap = 0;
+  __ftl_owner_exit();
+  __ftl_spare_put_all_at_exit();
+  memset(__ftl_free_lists, 0, sizeof __ftl_free_lists);
+  memset(__ftl_run_next, 0, sizeof __ftl_run_next);
+  memset(__ftl_run_end, 0, sizeof __ftl_run_end);
+  __ftl_heap_left = __ftl_gap_left = 0;
+  for (int k = 0; k < 2; k++)
+    if (__ftl_big_cache[k]) {
+      __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+      __ftl_big_cache[k] = 0;
+    }
+  __ftl_self_thread = 0;
+}
+// The key's destructor. In a shared library the thread's record is at the end of its block of thread-locals, and
+// `arg` says whether ftlc did not start the thread.
+static void __ftl_host_detach(void* p) {
+  struct __ftl_thread* t = (struct __ftl_thread*)p;
+  char* map = t->map;
+  long size = t->map_size;
+  if (!__ftl_in_shared || t->arg) __ftl_host_forget();
+  if (__ftl_in_shared) __ftl_host_set_tp(0);
+  __builtin_syscall(__FTL_NR_munmap, (long)map, size);
+}
+static void __ftl_host_mark(struct __ftl_thread* t) {
+  if (__ftl_host_key) __ftl_host_call((long)__ftl_host_key - 1, (long)t, 0, 0, __ftl_host_pthread[8]);
+}
+// A shared library's own block of thread-locals, laid out as for a thread of ftlc's in a program without libraries.
+__attribute__((noinline)) struct __ftl_thread* __ftl_host_block(int foreign) {
+  void* memcpy(void* d, const void* s, unsigned long n);
+  long tls = __ftl_tls_info[1], align = __ftl_tls_info[3], init = __ftl_tls_info[4], size = (tls + 256 + __FTL_THREAD_ROOM + align + 65535) & -65536L;
+  long r = __builtin_syscall(__FTL_NR_mmap, 0, size, 3, 0x22, -1, 0);
+  if (r < 0 && r > -4096) __builtin_trap();
+  struct __ftl_thread* t = (struct __ftl_thread*)(r + size - __FTL_THREAD_ROOM);
+  char* tcb = (char*)(((long)t - 64) & -align);
+  *(char**)tcb = tcb;
+  if (init) memcpy(tcb - init, (char*)__ftl_tls_info[0] + tls - init, (unsigned long)init);
+  t->map = (char*)r;
+  t->map_size = size;
+  t->arg = foreign ? t : 0;
+  __ftl_host_set_tp((long)tcb);
+  __ftl_host_mark(t);
+  return t;
+}
+__attribute__((noinline)) static void __ftl_host_attached(struct __ftl_thread* t);
+__attribute__((noinline)) static void __ftl_host_attach(void) {
+  struct __ftl_thread* t;
+  if (__ftl_in_shared) t = __ftl_host_block(1);
+  else {
+    long size = (long)__FTL_PAGE, r = __builtin_syscall(__FTL_NR_mmap, 0, size, 3, 0x22, -1, 0);
+    if (r < 0 && r > -4096) return;
+    t = (struct __ftl_thread*)(r + size - __FTL_THREAD_ROOM);
+    t->map = (char*)r;
+    t->map_size = size;
+  }
+  __ftl_host_attached(t);
+}
+static void __ftl_host_attached(struct __ftl_thread* t) {
+  t->detached = 1;
+  t->tid = __ftl_tid = (int)__builtin_syscall(__FTL_NR_gettid);
+  __ftl_self_thread = t;
+  __ftl_tls_init();
+  if (__FTL_LOADP(&__ftl_dead_owners)) __ftl_me_get();
+  if (!__ftl_in_shared) __ftl_host_mark(t);
+}
+// Every entry a library calls starts here: a thread the library made has none of the state ftlc's own start with.
+__attribute__((noinline)) void __ftl_host_enter(void) {
+  if (__ftl_in_shared) {
+    if (!__builtin_ftl_asm(19)) __ftl_host_attach();
+  } else if (!__ftl_self_thread && !__ftl_host_known) __ftl_host_attach();
+}
+// Runs before anything else of the program, but after the libraries' own constructors.
+__attribute__((noinline)) static void __ftl_host_ready(void);
+__attribute__((noinline)) void __ftl_host_init(void) {
+  if (__ftl_in_shared) __ftl_host_enter();
+  __ftl_host_ready();
+}
+static void __ftl_host_ready(void) {
+  __ftl_host_known = 1;
+  // Another thread may be about to call in, and this one would not know.
+  if (!__ftl_threaded) __FTL_OSB(1), __ftl_sin_share();
+  __ftl_threaded = 1;
+  volatile long* entries = __ftl_host_callbacks;
+  long n = __ftl_host_callbacks_n, size = (n * 16 + 65535) & -65536L, at = __ftl_in_shared ? __ftl_host_callbacks_at : 0x10000;
+  if (!n) size = 0;
+  if (!n || __builtin_syscall(__FTL_NR_mmap, at, size, 3, 0x100022, -1, 0) == at) {
+    unsigned* s = (unsigned*)at;
+    for (long k = 0; k < n; k++, s += 4) {
+      long to = entries[k];
+#if defined(__aarch64__)
+      s[0] = to ? 0x58000050 : 0xd4200000;  // ldr x16, 8; br x16
+      s[1] = 0xd61f0200;
+#else
+      s[0] = to ? 0x000225ff : 0x0b0f0b0f;  // jmp *2(%rip)
+      s[1] = 0;
+#endif
+      ((long*)s)[1] = to;
+    }
+    if (n) __builtin___clear_cache((char*)at, (char*)s);
+    if (n) __builtin_syscall(__FTL_NR_mprotect, at, size, 5);
+  } else {
+    static const char clash[] = "FTLC: another library has the addresses this one needs for its function pointers: give one "
+                                "of them another name\n";
+    if (__ftl_in_shared) __builtin_syscall(__FTL_NR_write, 2, (long)clash, sizeof clash - 1);
+    static const char why[] = "FTLC: a program with callbacks for a shared library needs memory at address 65536: "
+                              "is vm.mmap_min_addr set higher?\n";
+    if (!__ftl_in_shared) __builtin_syscall(__FTL_NR_write, 2, (long)why, sizeof why - 1);
+    __builtin_syscall(__FTL_NR_exit_group, 127);
+  }
+  unsigned key = 0;
+  if (__ftl_host_pthread[7] && !(int)__ftl_host_call((long)&key, (long)&__ftl_host_detach, 0, 0, __ftl_host_pthread[7]))
+    __ftl_host_key = key + 1;
+  if (__ftl_in_shared) __ftl_host_mark(__ftl_self_thread);
+  if (n < 0) __ftl_thread_create(0, 0, 0, 0);
+}
+// In a program that loads libraries, called first with what the loader wants run last: the libraries' destructors. It is
+// for the C library to do, among what they have given its atexit.
+__attribute__((noinline)) void __ftl_host_begin(long loader_end) {
+  if (__ftl_host_pthread[15] && loader_end) __ftl_host_call(loader_end, 0, 0, 0, __ftl_host_pthread[15]);
+}
+// The loader calls this as a shared library goes, at the latest as the program exits.
+__attribute__((noinline)) static void __ftl_shared_end(void);
+__attribute__((noinline)) void __ftl_shared_fini(void) {
+  __ftl_host_enter();
+  __ftl_shared_end();
+}
+static void __ftl_shared_end(void) {
+  if (__ftl_statics_hook) __ftl_statics_hook(), __ftl_statics_hook = 0;
+  if (__ftl_atexit_hook) __ftl_atexit_hook();
+  if (__ftl_fflush_hook) __ftl_fflush_hook();
+  __ftl_flush();
+}
+// What the library's own code calls instead of the functions without __ftl_sh_, for memory that others may free.
+void* __ftl_sh_malloc(unsigned long n) {
+  void* p = __ftl_host_malloc(n);
+  if (!p && n) errno = 12;
+  return p;
+}
+void __ftl_sh_free(void* p) { __ftl_host_free(p); }
+void* __ftl_sh_calloc(unsigned long n, unsigned long m) {
+  void* memset(void* d, int c, unsigned long n);
+  unsigned long t = n * m;
+  if (m && t / m != n) { errno = 12; return 0; }
+  void* p = __ftl_sh_malloc(t);
+  return p ? memset(p, 0, t) : p;
+}
+void* __ftl_sh_realloc(void* p, unsigned long n) {
+  void* q = (void*)__ftl_host_call((long)p, (long)n, 0, 0, __ftl_host_pthread[11]);
+  if (!q && n) errno = 12;
+  return q;
+}
+void* __ftl_sh_reallocarray(void* p, unsigned long n, unsigned long m) {
+  if (m && n > ~0UL / m) { errno = 12; return 0; }
+  return __ftl_sh_realloc(p, n * m);
+}
+void* __ftl_sh_memalign(unsigned long al, unsigned long n) { return (void*)__ftl_host_call((long)al, (long)n, 0, 0, __ftl_host_pthread[12]); }
+void* __ftl_sh_aligned_alloc(unsigned long al, unsigned long n) { return __ftl_sh_memalign(al, n); }
+int __ftl_sh_posix_memalign(void** out, unsigned long al, unsigned long n) {
+  if (!al || (al & (al - 1)) || al % 8) return 22;
+  void* p = __ftl_sh_memalign(al, n);
+  if (!p) return 12;
+  *out = p;
+  return 0;
+}
+static char* __ftl_sh_copy(const char* s, unsigned long n) {
+  void* memcpy(void* d, const void* s, unsigned long n);
+  char* p = (char*)__ftl_sh_malloc(n + 1);
+  if (p) memcpy(p, s, n), p[n] = 0;
+  return p;
+}
+char* __ftl_sh_strdup(const char* s) { return __ftl_sh_copy(s, __builtin_strlen(s)); }
+char* __ftl_sh_strndup(const char* s, unsigned long n) {
+  unsigned long k = 0;
+  while (k < n && s[k]) k++;
+  return __ftl_sh_copy(s, k);
+}
+char* realpath(const char* path, char* out);
+char* __ftl_sh_realpath(const char* path, char* out) {
+  char b[4096];
+  if (out) return realpath(path, out);
+  return realpath(path, b) ? __ftl_sh_strdup(b) : 0;
+}
+char* getcwd(char* b, unsigned long n);
+char* __ftl_sh_getcwd(char* b, unsigned long n) {
+  char t[4096];
+  if (b) return getcwd(b, n);
+  return getcwd(t, sizeof t) ? __ftl_sh_strdup(t) : 0;
+}
+long getdelim(char** line, unsigned long* cap, int delim, FILE* f);
+long __ftl_sh_getdelim(char** line, unsigned long* cap, int delim, FILE* f) {
+  void* memcpy(void* d, const void* s, unsigned long n);
+  char* b = 0;
+  unsigned long n = 0;
+  long r = getdelim(&b, &n, delim, f);
+  if (r >= 0 && (!*line || *cap < (unsigned long)r + 1)) {
+    unsigned long want = r < 119 ? 120 : (unsigned long)r + 1;
+    char* p = (char*)__ftl_sh_realloc(*line, want);
+    if (!p) return free(b), -1;
+    *line = p, *cap = want;
+  }
+  if (r >= 0) memcpy(*line, b, (unsigned long)r + 1);
+  free(b);
+  return r;
+}
+long __ftl_sh_getline(char** line, unsigned long* cap, FILE* f) { return __ftl_sh_getdelim(line, cap, 10, f); }
+int vasprintf(char** out, const char* fmt, va_list ap);
+int __ftl_sh_vasprintf(char** out, const char* fmt, va_list ap) {
+  char* b = 0;
+  int r = vasprintf(&b, fmt, ap);
+  if (r < 0) return r;
+  *out = __ftl_sh_copy(b, (unsigned long)r);
+  free(b);
+  return *out ? r : -1;
+}
+int __ftl_sh_asprintf(char** out, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = __ftl_sh_vasprintf(out, fmt, ap);
+  va_end(ap);
+  return r;
+}
+void __ftl_sh_exit(int code) {
+  __ftl_host_call(code, 0, 0, 0, __ftl_host_pthread[13]);
+  __builtin_trap();
+}
+#endif
 static int __ftl_reap_wait;
 static void __ftl_reap_detached(void) {
   if (__FTL_LOAD4(&__ftl_reap_wait) > 0 && __FTL_XADD4(&__ftl_reap_wait, -1) > 0) return;
@@ -279,10 +583,48 @@ static void __ftl_reap_detached(void) {
   __FTL_STORE4(&__ftl_reap_wait, live / 8);
   __ftl_spin_unlock(&__ftl_detached_lock);
 }
+#if !defined(__ftl_host_os__)
+// The C library owns the stack and the thread-locals. All ftlc keeps is a page with the thread's record at the end and,
+// below it, the stack pointer to leave with and the C library's handle.
+static struct __ftl_thread* __ftl_host_create(void* (*fn)(void*), void* arg, long stack, unsigned long* out) {
+  void* memset(void* d, int c, unsigned long n);
+  long size = (long)__FTL_PAGE;
+  char* map = __ftl_stack_reuse(size);
+  if (!map) {
+    long r = __builtin_syscall(__FTL_NR_mmap, 0, size, 3, 0x22, -1, 0);
+    if (r < 0 && r > -4096) return 0;
+    map = (char*)r;
+  }
+  struct __ftl_thread* t = (struct __ftl_thread*)(map + size - __FTL_THREAD_ROOM);
+  memset((char*)t - 64, 0, 64 + sizeof *t);
+  t->fn = fn;
+  t->arg = arg;
+  t->map = map;
+  t->map_size = size;
+  t->tid = -1;
+  if (out) *out = (unsigned long)t;
+  // Its thread-locals come out of the same mapping, and the smallest stack it accepts differs by system.
+  long attr[8], room = (stack + __ftl_tls_info[1] + 131072 + size - 1) & -size;
+  __ftl_host_call((long)attr, 0, 0, 0, __ftl_host_pthread[1]);
+  __ftl_host_call((long)attr, room, 0, 0, __ftl_host_pthread[2]);
+  __ftl_host_call((long)attr, 1, 0, 0, __ftl_host_pthread[3]);
+  __FTL_XADD4(&__ftl_live_threads, 1);
+  unsigned long all = ~0UL;
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, (long)&t->sigmask, 8);
+  unsigned long mask = t->sigmask;
+  int e = (int)__ftl_host_call((long)&((long*)t)[-2], (long)attr, __ftl_host_start(0), (long)t, __ftl_host_pthread[0]);
+  while (!e && __FTL_LOAD4(&t->tid) == -1) __ftl_futex_wait(&t->tid, -1);
+  __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&mask, 0, 8);
+  __ftl_host_call((long)attr, 0, 0, 0, __ftl_host_pthread[5]);
+  if (!e) return t;
+  __FTL_XADD4(&__ftl_live_threads, -1);
+  __builtin_syscall(__FTL_NR_munmap, (long)map, size);
+  return 0;
+}
+#endif
 #if defined(__linux__)
 char __libc_single_threaded = 1;
 #endif
-#define __FTL_THREAD_ROOM (((long)(sizeof(struct __ftl_thread) + 64 + 127) & ~127L) - 64)
 struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, long stack, unsigned long* out, long top) {
   long tls = __ftl_tls_info[1];
   if (__ftl_detached) __ftl_reap_detached();
@@ -290,6 +632,9 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   if (!__ftl_threaded) __FTL_OSB(1), __ftl_sin_share();
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
+#if !defined(__ftl_host_os__)
+  if (__ftl_host_pthread[16]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+#endif
   if (__builtin_ftl_glibc_bridge()) return __builtin_ftl_glibc_bridge_create(fn, arg, stack, out, top);
   long align = __ftl_tls_info[3];
   long g = (long)__FTL_PAGE, pm = g - 1;

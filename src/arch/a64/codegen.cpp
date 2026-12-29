@@ -644,7 +644,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         bool alloca = false;
         for (Inst* i : insts_of(f_)) {
             if (i->dead) continue;
-            auto tls = [&](const Inst* g) { return tls_global(g) && (target_os_macos || tls_bound >> 24); };
+            auto tls = [&](const Inst* g) { return tls_global(g) && (target_os_macos || shared_output || tls_bound >> 24); };
             if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr)) needs_fp_ = true;
             if (tls(i) || any_of(i->ops, tls)) lr_temp_ = true;
             if (i->op == Op::Alloca) align_ = max(align_, i->align()), alloca = true;
@@ -2419,6 +2419,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
     void data_addr(u32 r, i32 index, bool is_string) { mov_addr(a_, out_.data, r, index, is_string, false); }
+    void thread_pointer(u32 r, u32 t) {
+        a_.ins(mrs_tpidr(shared_output ? t : r));
+        if (!shared_output) return;
+        load_tls_slot(out_, r);
+        a_.ins(ldst_reg(3, 1, false, r, t, r));
+    }
     void thread_ptr(u32 r, u32 t) {
         auto slot = find(mod_.globals, "__ftl_tls_slot", &Global::name);
         if (slot == mod_.globals.end())
@@ -2452,7 +2458,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         return a_.ins(add_ext(false, r, r, t, 6, 0));
                     }
                     if (!(tls_bound >> 24)) {
-                        a_.ins(mrs_tpidr(r));
+                        thread_pointer(r, t);
                         for (u32 high = tls_bound >> 12 != 0; high < 2; --high) {
                             out_.data.push_back({u32(a_.pos()), i32(v->imm), 0, false, RelocKind::A64TpSub12});
                             a_.ins(sub_imm(1, r, r, 0, high));
@@ -2461,6 +2467,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     }
                     mov_addr(a_, out_.data, r, i32(v->imm), false, true);
                     a_.ins(sxtw(r, r));
+                    if (shared_output) fatal("too much thread-local data for a shared library");
                     a_.ins(mrs_tpidr(t));
                     a_.ins(add_reg(1, r, r, t));
                     return;
@@ -3919,7 +3926,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::A64Word: a_.ins(u32(asm_arg(i))); break;
             case AsmOp::ClearCache: clear_cache(); break;
             case AsmOp::FrameAddr: a_.ins(mov_sp(X0, FP)); break;
-            case AsmOp::ThreadPtr: target_os_macos ? thread_ptr(X0, S1) : a_.ins(mrs_tpidr(X0)); break;
+            case AsmOp::ThreadPtr: target_os_macos ? thread_ptr(X0, S1) : thread_pointer(X0, S1); break;
             case AsmOp::ReturnAddr: a_.ins(ldst_uimm(3, 1, false, X0, FP, 8)); break;
             case AsmOp::AtomicNand: {
                 usize loop = a_.pos();
@@ -5182,6 +5189,13 @@ void emit_memset(A64Asm& a) {
     a.ins(ret());
 }
 
+void load_tls_slot(FuncCode& out, u32 r) {
+    out.data.push_back({u32(out.a.pos()), tls_slot, 0, false, RelocKind::A64AdrPage21});
+    out.a.ins(0x90000000u | r);
+    out.data.push_back({u32(out.a.pos()), tls_slot, 0, false, RelocKind::A64Lo12});
+    out.a.ins(ldst_uimm(3, 1, false, r, r, 0));
+}
+
 bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     if (!f->is_runtime || f->user_body) return false;
     A64Asm& a = out.a;
@@ -5282,6 +5296,65 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         for (u32 w : {0xF140401Fu, 0x54000103u, 0xAA0003F0u, 0xAA0103E0u, 0xAA0203E1u, 0xAA0303E2u, 0xAA0403E3u,
                       0xAA0503E4u, 0xD61F0200u, 0xD2800000u, 0x2F00E400u, 0xD65F03C0u})
             a.ins(w);
+        return true;
+    }
+    if (!target_os_macos && n == "__ftl_host_set_tp") {
+        if (shared_output) {
+            load_tls_slot(out, T0);
+            a.ins(mrs_tpidr(T1));
+            a.ins(ldst_reg(3, 0, false, X0, T1, T0));
+        }
+        a.ins(ret());
+        return true;
+    }
+    if (!target_os_macos && n == "__ftl_host_call") {
+        a.ins(br(4));
+        return true;
+    }
+    if (!target_os_macos && n.starts_with("__ftl_host_vcall")) {
+        a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+        a.ins(mov_sp(FP, SP));
+        a.ins(mov_reg(1, 16, 0));
+        a.ins(mov_reg(1, 9, 1));
+        a.ins(add_imm(1, 10, 4, 1));
+        a.ins(lsr_imm(1, 10, 10, 1));
+        a.ins(lsl_imm(1, 10, 10, 4));
+        a.ins(add_ext(true, SP, SP, 10, 3, 0));
+        a.ins(cbz(1, 4, 5 * 4));
+        a.ins(sub_imm(1, 4, 4, 1));
+        a.ins(ldst_reg(3, 1, false, 11, 3, 4, true));
+        a.ins(ldst_reg(3, 0, false, 11, SP, 4, true));
+        a.ins(b(-4 * 4));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, true, 2, k, k + 1, 2, i32(8 * k)));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, false, 2, k, k + 1, 9, i32(8 * k)));
+        a.ins(0xD63F0000u | 16u << 5);
+        a.ins(mov_sp(SP, FP));
+        a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
+        a.ins(ret());
+        return true;
+    }
+    if (!target_os_macos && (n == "__ftl_host_start" || n == "__ftl_host_leave")) {
+        constexpr i32 frame = 160;
+        const bool leave = n == "__ftl_host_leave";
+        if (leave) {
+            a.ins(mov_sp(SP, X0));
+        } else {
+            a.ins(adr(X0, 2 * 4));
+            a.ins(ret());
+            a.ins(ldstp(false, false, 3, FP, LR, SP, -frame));
+        }
+        for (u32 k = 0; k < 10; k += 2) a.ins(ldstp(leave, false, 2, 19 + k, 20 + k, SP, i32(16 + 8 * k)));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(leave, true, 2, 8 + k, 9 + k, SP, i32(96 + 8 * k)));
+        if (leave) {
+            a.ins(movz(1, X0, 0));
+            a.ins(ldstp(true, false, 1, FP, LR, SP, frame));
+            a.ins(ret());
+            return true;
+        }
+        a.ins(mov_sp(1, SP));
+        a.ins(movz(1, FP, 0));
+        emit_call(out, find_function(m, "__ftl_host_main"));
+        a.ins(brk0());
         return true;
     }
     if (n == "__ftl_fnptr_raw_wide") {
@@ -5453,19 +5526,25 @@ void Executable::begin(IR::Module& m) {
         for (const Block* b : m.funcs[k]->blocks) below += 5 * b->insts.size() / 2;
         text_after[m.funcs[k]] = below;
     }
+    if (shared_output) {
+        add_tls_slot(m);
+        a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+        a.ins(mov_sp(FP, SP));
+        emit_call(s_->entry, find_function(m, "__ftl_host_init"));
+        for (u32 k = 0; k < 3; ++k) a.ins(movz(1, k, 0));
+        if (m.main) emit_call(s_->entry, m.main);
+        a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
+        a.ins(ret());
+        return;
+    }
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else if (!glibc_bridge && m.host_imports.empty()) {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
         if (opts_.pie) a.ins(ldst_uimm(3, 0, false, T0, T0, 0));
         a.ins(msr_tpidr(T0));
-    } else if (!glibc_bridge && find_function(m, "__ftl_clone")) {
-        // The loader has set the thread pointer, and arm64 puts the TLS block above it rather than below,
-        // so an importing program's thread-local offsets count upwards. A thread ftlc starts gets a block
-        // laid out the other way round, and those offsets would read past its control block.
-        fatal("a program that imports from a shared library cannot start ftlc's own threads on arm64: the "
-              "thread-local layout the loader gives the main thread is not the one ftlc gives its threads");
     }
+    if (!target_os_macos && !m.host_imports.empty()) a.ins(mov_reg(1, 19, X0));
     if (glibc_bridge) a.ins(mov_reg(1, 21, 0));
     a.ins(movz(1, FP, 0));
     a.ins(movz(1, LR, 0));
@@ -5486,6 +5565,14 @@ void Executable::begin(IR::Module& m) {
         emit_call(s_->entry, find_function(m, String(target_start_hook).c_str()));
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, k, 19 + k));
     }
+    if constexpr (!target_os_macos)
+        if (Function* first = find_function(m, "__ftl_host_begin")) {
+            a.ins(ldstp(false, false, 3, 1, 2, SP, -16));
+            a.ins(mov_reg(1, X0, 19));
+            emit_call(s_->entry, first);
+            a.ins(ldstp(true, false, 1, 1, 2, SP, 16));
+            a.ins(ldst_uimm(3, 1, false, X0, SP, 0));
+        }
     if (!a64_lse) {
         a.ins(mov_reg(1, 3, 2));
         a.ins(ldst_post(3, 1, false, 4, 3, 8));
@@ -5498,6 +5585,14 @@ void Executable::begin(IR::Module& m) {
         mov_addr(a, s_->entry.data, T0, lse_global, false, false);
         a.ins(ldst_uimm(2, 0, false, 5, T0, 0));
     }
+    if constexpr (!target_os_macos)
+        if (Function* init = find_function(m, "__ftl_host_init")) {
+            a.ins(ldstp(false, false, 3, 0, 1, SP, -32));
+            a.ins(ldst_uimm(3, 0, false, 2, SP, 16));
+            emit_call(s_->entry, init);
+            a.ins(ldst_uimm(3, 1, false, 2, SP, 16));
+            a.ins(ldstp(true, false, 1, 0, 1, SP, 32));
+        }
     if (Function* f = find_function(m, "__ftl_glibc_bridge_start"); f && glibc_bridge) {
         a.ins(mov_reg(1, 2, 21));
         emit_call(s_->entry, f);
@@ -5654,7 +5749,7 @@ void Executable::write(const char* path) {
         link.relocs.push_back({u32(text.size() * 4), RelocKind::A64Call26, false, -1, 0, f});
         text.push_back(b(0));
     }
-    if (!target_os_macos && opts_.pie) {
+    if (!target_os_macos && opts_.pie && !shared_output) {
         StartFixups need = start_fixups(link, m);
         u32 align = need.image_align(4096);
         if (need.relocates() || align > 4096) {

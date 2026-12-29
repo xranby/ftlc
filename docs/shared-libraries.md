@@ -44,7 +44,7 @@ and FTLC does not say that it did.
 
 ## What changes in the output
 
-An executable that imports nothing is static, as before, laid out byte for byte the same. One that imports is
+An executable that imports nothing is static, as before. One that imports is
 dynamic: an interpreter, a `DT_NEEDED` per library, and a procedure linkage table whose entries the loader
 fills before `main`, since FTLC asks for `BIND_NOW` rather than lazy binding.
 
@@ -54,24 +54,73 @@ $ readelf -dW app | grep NEEDED
  0x0000000000000001 (NEEDED)  Shared library: [libGLESv2.so.2]
 ```
 
+Threads, whether from `std::thread`, `pthread_create` or `thrd_create`, are started by the system's C library in
+such a program, so that imported functions work on them too. This needs its `pthread_create`: with a glibc older
+than 2.34 that is in `libpthread.so.0`, and unless a library of the program loads that, starting a thread fails.
+
+## Making one
+
+```sh
+ftlc -shared -O3 -o libname.so a.c b.cpp      # also from .o files, with -Wl,-soname,libname.so.1 and -l
+```
+
+makes a library for x86-64 or arm64 Linux that any program can link with or load, whatever compiled it. It exports every
+function with external linkage; `visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
+names, and one with a `std::string` or `std::vector` takes that of libstdc++. What cannot be called from outside is left out
+with a `-Wexport` warning: variadic functions, and those with another type that only FTLC lays out so. Member
+functions, templates and variables are not exported.
+
+- It has FTLC's own C and C++ runtime in it, with its own `errno` and `stdout`. Its own calls of `malloc`, `free`,
+  `strdup`, `getline`, `exit` and the like are the system's, so memory can be passed on and freed by others. A `FILE*`
+  cannot be passed on.
+- Constructors run as it is loaded, destructors as the program ends. It cannot be unloaded.
+- Its function pointers are in a range of addresses that follows from its name. Should two libraries have the same,
+  the second says so as it is loaded and the program ends; `-Wl,-soname` gives it another.
+
+## C++ libraries
+
+A C++ function of a library is found by its mangled name, so an ordinary declaration is enough. This covers functions
+in namespaces and overloads, not member functions, operators or templates.
+
+FTLC's `std::string`, `std::string_view` and `std::vector` are laid out differently from those of libstdc++. A function
+that has one as a parameter or result, by value or by reference, is called through a bridge that converts it, and
+converts back what the library may have changed. So is a callback with one. Each conversion copies. Another type that
+differs, such as `std::map`, or a class that contains any of these, is an error.
+
+## Callbacks
+
+A function pointer can be given to a library in any way: as an argument, in a struct such as `SDL_AudioSpec`, or cast to
+`void*`. The library can call it on any thread, also on one it started itself; thread-locals of that thread are
+destroyed when it ends.
+
+In a program that loads a library and takes the address of a function, a function pointer is the address of a small stub
+that FTLC makes at startup, from `0x10000` up, and that leads to an entry with the system's calling convention. If the
+system does not allow memory there (`vm.mmap_min_addr` is above 65536), the program says so and exits. Such a
+program also counts as having threads from the start, so its `malloc` and `stdio` take locks.
+
 The library has to be installed where the loader finds it, on the machine that runs the program — the
 executable is no longer self-contained.
 
 ## Limits
 
 - Linux on x86-64 and arm64. macOS dylibs and Windows DLLs have always worked through the same attributes.
-- **Threads FTLC starts itself and imports do not go together.** On x86-64 such a thread gets a thread
-  control block of FTLC's own rather than the system C library's, so an imported function called *on* that
-  thread finds the wrong thread state; calls from the main thread are fine, as are threads the library starts
-  itself, and since FTLC cannot tell at compile time which thread a call will run on, this is not diagnosed.
-  On arm64 the two layouts disagree about which side of the thread pointer the block sits on, which FTLC
-  cannot paper over, so a program that imports and starts its own threads is an error there.
-- **Not with `-pie`.** A program that imports is linked at a fixed address; asking for both is an error.
+- **Some types cannot be passed by value**, to a library or by it to a callback: a class with virtual functions or
+  bases, a vector register of more than 16 bytes and, on x86-64, a struct in memory aligned to more than 16. In a call
+  that is an error. Other structs, `__int128`, vector registers and classes with a copy constructor or destructor are
+  passed by the system's convention.
+- **A callback cannot be variadic.** If a library calls one that is, or that has a type from the list above, the program
+  stops with an illegal instruction.
+- **An exception cannot leave a callback:** the library's code in between would not see it. The program ends as for one
+  that is not caught.
+- **A variadic function** of a library can be called by name or through a pointer that came from the library, with numbers
+  and pointers for its variable arguments.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and
   the import binds to whichever version the library marks default. That is what a caller usually wants and is
   wrong for one that wants an older version of a symbol.
-- **`export_name` does nothing on Linux.** A Linux executable exports no dynamic symbols, so a library cannot
-  call back into it by name. Pass a function pointer instead. The attribute works on macOS, Windows and WASI.
+- **`export_name` does nothing on Linux.** An executable exports no dynamic symbols, so a library cannot call back into it
+  by name. The attribute works on macOS, Windows and WASI.
+- **A struct cannot be passed by value through a function pointer that came from a library**, such as from `dlsym`. That is
+  not diagnosed. Calling the function by name works.
 - **FTLC's own `dlopen` returns null.** A dynamic executable can import the host's and use that:
 
   ```c
