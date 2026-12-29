@@ -3678,7 +3678,8 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
         auto args = call_args();
         return static_member_call(c, id.sym, cands, tmpl, args, loc);
     };
-    auto static_here = [&](Type* c) {
+    auto static_here = [&](Type* c) -> Expr* {
+        if (peek(1).kind == Tok::ColonColon) return nullptr;  // only a type or a namespace is meant there
         Expr* sm = static_member(c, id.sym, loc);
         if (sm) next();
         return sm;
@@ -3758,7 +3759,7 @@ Expr* Parser::primary_member_paths(const Token& id, const Entry* e, bool qualifi
             || (this_var_ && any_of(cur_class_->sd->fields, [&](const Field& f) {
                    return f.name == id.sym;
                })));
-    if (cur_class_ && !qualified
+    if (cur_class_ && !qualified && peek(1).kind != Tok::ColonColon
         && (outer_name || member_hides_base_type(e, id.sym) || fn_hides_type || enum_hidden(e, id.sym))
         && !lib_using(id.sym) && !dep_base_only) {
         if (Expr* m = member_of_this(id.sym, loc)) {
