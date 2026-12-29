@@ -296,7 +296,7 @@ struct Options {
     u8 pic = 0, pie = 0;
     bool reactor = false;
     bool strip = false;
-    bool rpath_next = false, old_dtags = false;
+    bool rpath_next = false, old_dtags = false, bare = false;
     bool shared = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
@@ -1496,6 +1496,7 @@ Options parse_args(int argc, char** argv) {
                        a.c_str());
         else if (a == "-m32" || a == "-mx32" || a == "-m16")
             option_error("'%s': this ftlc writes %d-bit programs only", a.c_str(), Ftl::arch_info.ptr_size * 8);
+        else if (a == "-nostartfiles" && Ftl::target_os_linux) o.bare = true;
         else if (a == "-nostdlib" || a == "-nostdlib++" || a == "-nodefaultlibs" || a == "-nostartfiles")
             option_error("'%s': FTLC does not support it: every program gets FTLC's own C and C++ runtime",
                        a.c_str());
@@ -3905,7 +3906,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #if FTLC_CUDA
     parse_setup.main_optional = opt.assembly || object || opt.reactor || Cuda::device();
 #else
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.bare;
 #endif
     Program prog = parse(lx, user_start, cxx);
     if (opt.test_crash == 1) raise(SIGSEGV);
@@ -3979,7 +3980,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #if FTLC_CUDA
     if (!prog.main && !opt.assembly && !opt.reactor && !Cuda::device()) {
 #else
-    if (!prog.main && !opt.assembly && !opt.reactor) {
+    if (!prog.main && !opt.assembly && !opt.reactor && !opt.bare) {
 #endif
         link_again(prog, {}, "main");
         fatal("undefined reference to 'main'");
@@ -4943,7 +4944,7 @@ int compile_main(Options& opt) {
     if (opt.shared) {
         StringView out(opt.output);
         Ftl::set_shared_output(opt.soname.empty() ? out.substr(out.rfind('/') + 1) : StringView(opt.soname));
-        opt.link.pie = true;
+        opt.link.pie = true, Ftl::shared_bare = opt.bare;
     }
     if (opt.inputs.size() == 1 && !opt.shared && !is_object_path(opt.input) && !libs_linked
 #if FTLC_CUDA
@@ -4996,7 +4997,8 @@ int compile_main(Options& opt) {
     if (std::ranges::any_of(units, cuda_unit)) return opt.cuda = true, compile_cuda(opt);
     if (!missing_lib.empty()) no_library(missing_lib);
 #else
-    if (opt.shared) {
+    if (opt.bare && !opt.shared) option_error("'%s' needs -shared: a program has to start", "-nostartfiles");
+    if (opt.shared && !opt.bare) {
         // What runs as the library is loaded is made as for a program: the constructors, before an empty main.
         String name = Ftl::temp_root() + "/ftlc-shared-XXXXXX";
         int fd = mkstemp(name.data());

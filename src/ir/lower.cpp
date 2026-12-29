@@ -528,7 +528,8 @@ class Lowerer {
                 needs.uncaught = LowerShared::node_of(prog.uncaught).irf, needs.flag = prog.exc_active->id;
                 if (!seen[LowerShared::node_of(prog.uncaught).index]) needs.uncaught = nullptr;
             }
-            if (!table || !count || !needs.enter) fatal("internal: the startup of a program with callbacks is missing");
+            if (shared_bare) needs = {};
+            else if (!table || !count || !needs.enter) fatal("internal: the startup of a program with callbacks is missing");
             // In a shared library the address of a thread-local is not to be computed before `enter` has made the thread's: the
             // function is not to be inlined where that is called.
             auto entry_to = [&](Function* irf, const Func* f) {
@@ -543,11 +544,13 @@ class Lowerer {
                 return host_wrapper(in, f, outer);
             };
             const i64 n = i64(prog.fn_stubs.size());
-            table->size = u32(n * 8), table->zero = false;
-            table->data.assign(table->size, 0);
-            count->zero = false, count->data.assign(count->size, 0);
-            std::memcpy(count->data.data(), &n, 8);
-            for (u32 k = 0; k < prog.fn_stubs.size(); ++k) {
+            if (!shared_bare) {
+                table->size = u32(n * 8), table->zero = false;
+                table->data.assign(table->size, 0);
+                count->zero = false, count->data.assign(count->size, 0);
+                std::memcpy(count->data.data(), &n, 8);
+            }
+            for (u32 k = 0; k < prog.fn_stubs.size() && !shared_bare; ++k) {
                 const Func* f = host_target(prog, prog.fn_stubs[k]);
                 HostAbi abi;
                 if (f->lower_node && Lowerer(sh, top).from_shared_lib(f) && !host_abi(f, abi) && !abi.structs) {
@@ -1094,7 +1097,7 @@ class Lowerer {
             if (p->kind == TypeKind::Ref ? p->copy_in : !p->is_scalar()) return nullptr;
             ++(p->is_float() ? floats : ints);
         }
-        if (!v || !(d->ty->variadic || d->ty->takes_va_list() || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
+        if (!v || !(d->ty->variadic || d->ty->takes_va_list() || rt->kind == TypeKind::Float || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
             return nullptr;
         const String* kinds = nullptr;
         if (d->ty->variadic) {
@@ -1159,6 +1162,8 @@ class Lowerer {
             if (Inst* at = managed_addr(v)) return at;
 #endif
 #if defined(FTL_OS_LINUX)
+        if (v == prog_.own_errno && v && shared_bare && !src_->runtime) [[unlikely]]
+            fatal(src_->loc, "with -nostartfiles nothing makes a thread its errno, which '{}' uses", interner().name(src_->name));
         if (v == prog_.own_errno && v && prog_.errno_at) [[unlikely]] return load(Types::long_type, global_addr(prog_.errno_at->id));
         // The environment is the process's, and its C library's variable tells where it is.
         if (shared_output && v->global && !v->tls && interner().name(v->name) == "environ") [[unlikely]] {
@@ -3857,7 +3862,7 @@ class Lowerer {
                     ub_nonnull_args(e, c);
                 c->callee = callee;
 #if defined(FTL_OS_LINUX)
-                Inst* foreign = e->fn->dispatcher && !e->fn->wrapper_dispatch && !e->fn->hidden && !prog_.fn_stubs.empty()
+                Inst* foreign = e->fn->dispatcher && !e->fn->wrapper_dispatch && !e->fn->hidden && (!prog_.fn_stubs.empty() || shared_bare)
                     ? foreign_call(e, c) : nullptr;
                 if (foreign) [[unlikely]] {
                     // Its result was put where this call's goes too.

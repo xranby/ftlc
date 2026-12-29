@@ -391,7 +391,7 @@ void __ftl_thread_exit(void* r) {
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
 //@end-cuda
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[29]) {
+  if (__ftl_host_pthread[30]) {
     unsigned long all = ~0UL;
     __builtin_syscall(__FTL_NR_rt_sigprocmask, 2, (long)&all, 0, 8);
     long sp = ((long*)t)[-1];
@@ -798,7 +798,7 @@ struct __ftl_thread* __ftl_thread_create_stack(void* (*fn)(void*), void* arg, lo
   __ftl_threaded = 1;
   if (!stack) stack = __ftl_thread_stack;
 #if !defined(__ftl_host_os__)
-  if (__ftl_host_pthread[29]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
+  if (__ftl_host_pthread[30]) return __ftl_host_pthread[0] ? __ftl_host_create(fn, arg, stack, out) : 0;
 #endif
   if (__builtin_ftl_glibc_bridge()) return __builtin_ftl_glibc_bridge_create(fn, arg, stack, out, top);
   long align = __ftl_tls_info[3];
@@ -1131,6 +1131,14 @@ static int __ftl_fork_signal(long sig) {
   __ftl_flush();
   errno = e;
   __ftl_fork_prepare();
+#if !defined(__ftl_host_os__)
+  // The system's C library has locks of its own to take before.
+  if (sig == 17 && __builtin_ftl_with_libraries() && __ftl_host_pthread[29]) {
+    int p = (int)__ftl_host_call(0, 0, 0, 0, __ftl_host_pthread[29]);
+    __ftl_fork_after(p == 0);
+    return p;
+  }
+#endif
   long r;
   if (__builtin_ftl_glibc_bridge()) r = __builtin_ftl_glibc_bridge_fork(sig);
   else r = __builtin_syscall(__FTL_NR_clone, sig, 0, 0, 0, 0);
