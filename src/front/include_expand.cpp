@@ -702,6 +702,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     Vec<u32> head_lines;
     Vec<Pair<Vec<String>, usize>> searches;
     Vec<u8> search_cxx;
+    Vec<usize> search_after;  // where the -idirafter directories start: only for what FTLC has no header of its own for
     Vec<u32> search_of;
     u32 search_now = 0;
     IncludeFiles& search(u32 f) {
@@ -769,6 +770,10 @@ struct IncludePlan : Ftl::ProgramFiles {
     }
     i32 target_of(u32 f, StringView name, bool angle, bool next, bool closed, int* dir_at, String* found) {
         *found = !closed || name.empty() ? String() : search(f).resolve_include(name, angle, dir(f), next_from(f, next), dir_at);
+        if (!found->empty() && *dir_at >= 0 && usize(*dir_at) >= search_after[search_of[f]] && Ftl::builtin_header(name, search_cxx[search_of[f]], angle)) {
+            found->clear();
+            return Builtin;
+        }
         if (!found->empty()) return 0;
         if (name.empty() && !angle && closed) return EmptyName;
         if (Ftl::builtin_header(name, search_cxx[search_of[f]], angle)) return Builtin;

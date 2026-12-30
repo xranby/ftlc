@@ -621,9 +621,28 @@ class Lowerer {
                 }
             }
 #endif
+#if defined(FTL_OS_LINUX)
+        if (opts.link && !linked_shared_libs.empty()) bind_undefined_vars(mod, undefined_vars);
+        for (usize k = 0; k < prog.globals.size() && shared_output; ++k) {
+            const Var* v = prog.globals[k];
+            bool by_address = false;
+            if (v && v->id == i32(k) && !v->tls && visible_variables.contains(v->name) && known_layout(v->ty, by_address)
+                && none_of(mod.data_imports, [&](const Module::DataImport& d) { return d.slot == i32(k); }))
+                mod.data_exports.push_back({i32(k), String(interner().name(v->name))});
+        }
+#endif
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         UnorderedSet<const Func*> uncallable;
         if (!undefined.empty()) uncallable = never_taken(sh, mod, seen, undefined);
+#if defined(FTL_OS_LINUX)
+        if (opts.link && shared_output && allow_undefined)
+            for (auto [g, u] : undefined) {
+                Function* irf = LowerShared::node_of(g).irf;
+                if (g->runtime || g->cls || uncallable.contains(g) || mod.host_imports.contains(irf)) continue;
+                mod.host_imports[irf] = {String(), String(host_symbol(prog, g))};
+                check_import(mod, irf, g);
+            }
+#endif
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             if (uncallable.contains(g) && !elsewhere(irf)) {
@@ -771,6 +790,50 @@ class Lowerer {
         add(Op::Unreachable, Ty::None);
     }
 
+#if defined(FTL_OS_LINUX)
+    // Variables that a shared library given with -l has. The loader puts the address of one where it would be if it were
+    // the program's, so whatever takes its address loads that.
+    static void bind_undefined_vars(Module& mod, Vec<Pair<const Var*, Func*>>& uses) {
+        UnorderedSet<i64> bound;
+        erase_if(uses, [&](const Pair<const Var*, Func*>& u) {
+            const Var* v = u.first;
+            const StringView name = interner().name(v->name);
+            if (v->tls || v->id < 0) return false;
+            if (bound.contains(v->id)) return true;
+            const SharedLib* lib = shared_lib_defining(name);
+            // An address in an initializer would have to be the loader's to write as well.
+            if (!lib || any_of(mod.globals, [&](const Global& g) {
+                    return any_of(g.relocs, [&](const Global::Reloc& r) { return r.global_index == v->id; });
+                }))
+                return false;
+            Global& g = mod.globals[usize(v->id)];
+            g = Global{};
+            g.name = "__ftl_import." + String(name), g.size = 8;
+            mod.data_imports.push_back({v->id, lib->soname, String(name)});
+            bound.insert(v->id);
+            return true;
+        });
+        if (bound.empty()) return;
+        for (Function* f : mod.funcs) {
+            UnorderedMap<const Inst*, Inst*> address;
+            for (Block* b : f->blocks)
+                for (usize k = 0; k < b->insts.size(); ++k) {
+                    Inst* i = b->insts[k];
+                    if (i->op != Op::GlobalAddr || !bound.contains(i->imm)) continue;
+                    Inst* l = f->new_inst(Op::Load, ptr_ty);
+                    l->mem = mem_ty(Types::long_type), l->block = b;
+                    l->ops.push_back(i);
+                    b->insts.insert(b->insts.begin() + k + 1, l);
+                    address[i] = l, ++k;
+                }
+            if (address.empty()) continue;
+            for (Block* b : f->blocks)
+                for (Inst* i : b->insts)
+                    for (Inst*& o : i->ops)
+                        if (auto it = address.find(o); it != address.end() && it->second != i) o = it->second;
+        }
+    }
+#endif
     [[noreturn]] static void report_undefined_vars(const Vec<Pair<const Var*, Func*>>& uses) {
         if (undefined_vars_hook) undefined_vars_hook();
         UnorderedSet<const Var*> said;
@@ -1151,6 +1214,11 @@ class Lowerer {
         if (it == prog_.vararg_kinds.end() || it->second.contains('?'))
             fatal(e->loc, "'{}' is in a shared library, and FTLC can call a variadic function there only directly, and with only "
                   "numbers and pointers for its variable arguments", interner().name(e->fn->name));
+        if (auto abi = sh_.mod.host_abis.find(func_of(e->fn)); abi != sh_.mod.host_abis.end() && abi->second.structs)
+            if (std::ranges::count(it->second, 'f') + std::ranges::count(abi->second.params, HostParam::Float, &HostParam::kind) > 8
+                || it->second.size() + abi->second.params.size() > 32)
+                fatal(e->loc, "'{}' is in a shared library and returns a struct: FTLC can pass it no more than 8 floating-point and 32 "
+                      "arguments", interner().name(e->fn->name));
         Inst* packed = take_back(c->ops);
         for (usize k = 0; k < it->second.size(); ++k)
             c->ops.push_back(load(it->second[k] == 'f' ? Types::double_type : Types::long_type, offset(packed, i64(k) * 8)));

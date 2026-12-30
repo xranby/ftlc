@@ -1006,7 +1006,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"POSIX_FADV_SEQUENTIAL", 2}, {"POSIX_FADV_WILLNEED", 3}, {"POSIX_FADV_DONTNEED", 4},
         {"POSIX_FADV_NOREUSE", 5}, {"POSIX_MADV_NORMAL", 0}, {"POSIX_MADV_RANDOM", 1}, {"POSIX_MADV_SEQUENTIAL", 2},
         {"POSIX_MADV_WILLNEED", 3}, {"POSIX_MADV_DONTNEED", 4}, {"FALLOC_FL_KEEP_SIZE", 1},
-        {"FALLOC_FL_PUNCH_HOLE", 2}, {"FS_IOC_GETVERSION", 0x80087601, 'u'}, {"ESTALE", 116},
+        {"FALLOC_FL_PUNCH_HOLE", 2}, {"FS_IOC_GETVERSION", 0x80087601, 'u'}, {"ESTALE", 116}, {"ESTRPIPE", 86},
         {"LITTLE_ENDIAN", 1234}, {"BIG_ENDIAN", 4321}, {"PDP_ENDIAN", 3412}, {"BYTE_ORDER", 1234},
         {"GRND_NONBLOCK", 1}, {"GRND_RANDOM", 2}, {"EDOM", 33}, {"ERANGE", 34}, {"ENAMETOOLONG", 36}, {"ENOSYS", 38},
         {"ENOTEMPTY", 39}, {"EOVERFLOW", 75}, {"EILSEQ", 84}, {"ENOTSUP", 95}, {"ETIMEDOUT", 110}, {"ENXIO", 6},
@@ -1203,7 +1203,8 @@ const HeaderInt* find_header_int(StringView name) {
         {"MCAST_UNBLOCK_SOURCE", 44}, {"MCAST_LEAVE_GROUP", 45}, {"MCAST_JOIN_SOURCE_GROUP", 46},
         {"MCAST_LEAVE_SOURCE_GROUP", 47},
 #endif
-        {"IP_PKTINFO", 8}, {"IP_RECVTOS", 13}, {"IP_TOS", 1}, {"IP_TTL", 2}, {"IP_MULTICAST_IF", 32}, {"IP_MULTICAST_TTL", 33},
+        {"IP_PKTINFO", 8}, {"IP_MTU_DISCOVER", 10}, {"IP_PMTUDISC_DONT", 0}, {"IP_PMTUDISC_WANT", 1}, {"IP_PMTUDISC_DO", 2},
+        {"IPV6_MTU_DISCOVER", 23}, {"IPV6_PMTUDISC_DONT", 0}, {"IPV6_PMTUDISC_WANT", 1}, {"IPV6_PMTUDISC_DO", 2}, {"IP_RECVTOS", 13}, {"IP_TOS", 1}, {"IP_TTL", 2}, {"IP_MULTICAST_IF", 32}, {"IP_MULTICAST_TTL", 33},
         {"IP_MULTICAST_LOOP", 34}, {"IP_ADD_MEMBERSHIP", 35}, {"IP_DROP_MEMBERSHIP", 36}, {"TCP_NODELAY", 1},
 #if !defined(FTL_OS_MACOS)
         {"TCP_CORK", 3},
@@ -6689,7 +6690,8 @@ struct Preprocessor {
         u32 line = ~0u;
         while (!work.empty()) {
             u32 m = take_back(work);
-            if (u32 u = unit_read_of.of(read_file[m]); m != n && u && u != m) continue;
+            // Another reading of the same file stands for it in this unit. That may not have been noted yet.
+            if (u32 u = unit_read_of.of(read_file[m]); m != n && u) m = u;
             if (!unit_reads_all.insert(m).second) continue;
 #if FTLC_CUDA
             UnitText& u = unit_text.back();

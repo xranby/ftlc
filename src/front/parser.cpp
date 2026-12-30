@@ -76,7 +76,7 @@ Func* Parser::system_memory(Func* f, SrcLoc loc) {
     return it->second;
 }
 
-static UnorderedSet<u32> visible_functions;
+static UnorderedSet<u32> visible_functions, visible_variables;
 
 Program Parser::run() {
     if (has_exc_) init_exceptions();
@@ -799,7 +799,7 @@ static void drop_foreign_attributes(Vec<Token>& t, usize from, usize to, bool cx
     }
 }
 
-// The functions declared with visibility("default"): the name ahead of the next (.
+// The functions declared with visibility("default"): the name ahead of the next (. And the variables.
 static void note_visible(const LexResult& lx, usize from) {
     const Vec<Token>& t = lx.tokens;
     for (usize k = from; k + 3 < t.size(); ++k) {
@@ -809,6 +809,9 @@ static void note_visible(const LexResult& lx, usize from) {
             if (t[j].kind == Tok::Ident && t[j + 1].kind == Tok::LParen && t[j + 2].kind != Tok::LParen
                 && t[j + 2].kind != Tok::StrLit) {
                 visible_functions.insert(t[j].sym);
+                break;
+            } else if (t[j].kind == Tok::Ident && (t[j + 1].kind == Tok::Semi || t[j + 1].kind == Tok::Assign || t[j + 1].kind == Tok::LBrack)) {
+                visible_variables.insert(t[j].sym);
                 break;
             }
     }
@@ -2525,7 +2528,7 @@ Program parse(LexResult& lx, usize user_start, bool cxx) {
     name_nested_std(lx, user_start);
 #endif
     if (!lx.marks.covers(user_start, lx.tokens.size())) lx.marks.words = LexResult::WordsAll;
-    if (hidden_visibility) [[unlikely]] note_visible(lx, user_start);
+    if (hidden_visibility || shared_output) [[unlikely]] note_visible(lx, user_start);
     strip_attributes(lx, user_start, cxx);
     if (lx.plugin_attr_lists) lx.marks.words = LexResult::WordsAll;
     if (lx.plugin_attr_lists) plugin_attributes(lx, user_start);

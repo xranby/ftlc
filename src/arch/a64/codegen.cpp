@@ -5544,12 +5544,12 @@ void Executable::begin(IR::Module& m) {
     }
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
-    } else if (!glibc_bridge && m.host_imports.empty()) {
+    } else if (!glibc_bridge && !m.imports()) {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
         if (opts_.pie) a.ins(ldst_uimm(3, 0, false, T0, T0, 0));
         a.ins(msr_tpidr(T0));
     }
-    if (!target_os_macos && !m.host_imports.empty()) a.ins(mov_reg(1, 19, X0));
+    if (!target_os_macos && m.imports()) a.ins(mov_reg(1, 19, X0));
     if (glibc_bridge) a.ins(mov_reg(1, 21, 0));
     a.ins(movz(1, FP, 0));
     a.ins(movz(1, LR, 0));

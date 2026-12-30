@@ -280,7 +280,8 @@ struct Options {
     String explicit_pie;
     int opt_level = 0, fast_maps = -1;
     u32 quote_count = 0;
-    u32 system_from = 0;
+    u32 system_from = 0, after_from = 0;
+    int cxx_std = 0;
     bool explicit_static = false;
     bool no_glibc_bridge = false;
     bool level_default = false;
@@ -1184,6 +1185,8 @@ Options parse_args(int argc, char** argv) {
                     option_error("'%s': missing linker argument", a.c_str());
 #else
                 if (e == v && e < a.size() && (flag == "-l" || flag == "-L" || flag == "-z")) v = e + 1, e = min(a.find(',', v), a.size());
+                if (flag == "-z" && e > v && StringView(a).substr(v, e - v) == "undefs") Ftl::allow_undefined = true;
+                if (flag == "-z" && e > v && StringView(a).substr(v, e - v) == "defs") Ftl::allow_undefined = false;
 #endif
                 if (e > v && a.compare(at, 2, "-l") == 0) o.libs.push_back({o.inputs.size(), a.substr(v, e - v)});
                 if (e > v && a.compare(at, 2, "-L") == 0) o.lib_dirs.push_back(a.substr(v, e - v));
@@ -1607,6 +1610,7 @@ Options parse_args(int argc, char** argv) {
             return stat(d.c_str(), &s) == 0 ? Pair<u64, u64>{s.st_dev, s.st_ino} : Pair<u64, u64>{~0ull, 0};
         };
         usize sys_at = o.include_dirs.size() - o.system_dirs.size() - o.after_dirs.size();
+        const usize after_at = o.include_dirs.size() - o.after_dirs.size();
         Vec<Pair<u64, u64>> ids, seen;
         for (const String& d : o.include_dirs) ids.push_back(id(d));
         usize nq = o.quote_count;
@@ -1615,7 +1619,7 @@ Options parse_args(int argc, char** argv) {
             if (ids[k].first == ~0ull || (std::find(ids.begin() + sys_at, ids.end(), ids[k]) == ids.end()
                                           && !(k + 1 == nq && nq < ids.size() && ids[k] == ids[nq])))
                 kept.push_back(std::move(o.include_dirs[k]));
-        o.quote_count = u32(kept.size()), o.system_from = o.quote_count;
+        o.quote_count = u32(kept.size()), o.system_from = o.after_from = o.quote_count;
         for (usize k = nq; k < o.include_dirs.size(); ++k) {
             bool none = ids[k].first == ~0ull;
             if (!none && (contains(seen, ids[k])
@@ -1623,13 +1627,14 @@ Options parse_args(int argc, char** argv) {
                 continue;
             seen.push_back(ids[k]), kept.push_back(std::move(o.include_dirs[k]));
             if (k < sys_at) o.system_from = u32(kept.size());
+            if (k < after_at) o.after_from = u32(kept.size());
         }
         o.include_dirs = std::move(kept);
     }
     Ftl::sanitize.cxx20_shift = true;
     if (cxx_year) {
         if (Ftl::sanitize.checks) Ftl::sanitize.cxx20_shift = cxx_year >= 2020;
-        Ftl::diag_set_cxx_std(cxx_year), o.cxx26 = cxx_year >= 2026;
+        Ftl::diag_set_cxx_std(cxx_year), o.cxx26 = cxx_year >= 2026, o.cxx_std = int(cxx_year);
 #if FTLC_CUDA
         o.predefs.insert(0, macros_of_standard(cxx_year));
 #endif
@@ -2234,7 +2239,8 @@ struct Unit {
     String defs, undefs;
     bool c_before_c23 = false, gnu89_inline = false, zmm = false;
     u8 contracts = 0;
-    u32 quote_count = 0;
+    u32 quote_count = 0, after_from = ~0u;
+    int cxx_std = 0;  // the year of -std, or 0
     int opt_level = 0;
     bool fresh = false;
     i8 x87_long_double = 0;
@@ -2251,7 +2257,6 @@ struct Unit {
     bool summarized = false;
     bool member = false;
 #if FTLC_CUDA
-    int cxx_std = 0;
     LinkFlags link;
     bool needed = true;
     String object;
@@ -2456,6 +2461,7 @@ String absolute_spelling(const String& p) {
     String cwd = Ftl::current_dir();
     return cwd.empty() ? p : cwd + "/" + p;
 }
+String take_forced_includes(String& predefs);
 #if FTLC_CUDA
 
 #if FTLC_CUDA
@@ -2474,11 +2480,15 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     else
         for (const String& d : opt.include_dirs) u.include_dirs.push_back(absolute_spelling(d));
     u.quote_count = opt.quote_count;
+    u.cxx_std = opt.cxx_std;
+    if (!opt.after_dirs.empty()) u.after_from = opt.after_from;
     Options::Lang lang = input_lang(opt, in, k);
     u.cxx = lang == Options::Lang::Cxx;
-    if (lang >= Options::Lang::Asm)
+    if (lang >= Options::Lang::Asm) {
         u.src = asm_as_c(lang == Options::Lang::Asm ? u.src
                                                     : asm_main_lines(asm_preprocess(opt, path, u.src, true), path));
+        take_forced_includes(u.predefs);  // it has them now
+    }
     if (opt.strict_ansi & (u.cxx ? 2 : 1)) u.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");
     u.c_stdc_version = opt.c_stdc_version, u.c_before_c23 = opt.c_before_c23, u.gnu89_inline = opt.gnu89_inline;
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
@@ -2532,6 +2542,8 @@ String serialize_unit(const Unit& u) {
                                + std::to_string(u.x87_long_double) + (u.zmm ? "1" : "0"));
     for (const auto& [from, to] : u.macro_prefix_map) put_field(out, "pmfrom", from), put_field(out, "pmto", to);
     if (u.quote_count) put_field(out, "quotedirs", std::to_string(u.quote_count));
+    if (u.cxx && u.cxx_std) put_field(out, "cxxstd", std::to_string(u.cxx_std));
+    if (u.after_from != ~0u) put_field(out, "afterdirs", std::to_string(u.after_from));
     put_field(out, "predefs", u.predefs);
     for (const String& h : u.headers) put_field(out, "header", h);
 #if FTLC_CUDA
@@ -2600,6 +2612,8 @@ bool deserialize_unit(StringView in, Unit& u) {
         } else if (key == "pmfrom") u.macro_prefix_map.push_back({std::move(v), ""});
         else if (key == "pmto" && !u.macro_prefix_map.empty()) u.macro_prefix_map.back().second = std::move(v);
         else if (key == "quotedirs") u.quote_count = u32(std::atoi(v.c_str()));
+        else if (key == "cxxstd") u.cxx_std = std::atoi(v.c_str());
+        else if (key == "afterdirs") u.after_from = u32(std::strtoul(v.c_str(), nullptr, 10));
         else if (key == "predefs") u.predefs = std::move(v);
         else if (key == "source") u.src = std::move(v);
         else if (key == "header") u.headers.push_back(std::move(v));
@@ -2949,9 +2963,9 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         own[k] = u.predefs;
         Pair<Vec<String>, usize> search{u.include_dirs, u.quote_count};
         usize s = 0;
-        while (s < plan.searches.size() && (plan.searches[s] != search || plan.search_cxx[s] != u.cxx)) ++s;
+        while (s < plan.searches.size() && (plan.searches[s] != search || plan.search_cxx[s] != u.cxx || plan.search_after[s] != u.after_from)) ++s;
         unit_search.push_back(u32(s));
-        if (s == plan.searches.size()) plan.searches.push_back(std::move(search)), plan.search_cxx.push_back(u.cxx);
+        if (s == plan.searches.size()) plan.searches.push_back(std::move(search)), plan.search_cxx.push_back(u.cxx), plan.search_after.push_back(u.after_from);
         String forced = take_forced_includes(own[k]);
         IncludeFiles inc{u.include_dirs, u.quote_count};
         resolve_forced(forced, inc, u.cxx);
@@ -3550,6 +3564,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #endif
     if (front_units) {
         opt.isa = 0;
+        int newest_std = 0;
         for (const Unit& u : *units) mixed |= u.cxx != (*units)[0].cxx;
         if (mixed) {
             Vec<Unit> by_lang;
@@ -3585,6 +3600,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             if (FTLC_CUDA) add_file_key(u.path), unit_cuda.push_back(cuda_file(u));
 #endif
             cxx |= u.cxx;
+            if (u.cxx) newest_std = max(newest_std, u.cxx_std ? u.cxx_std : Ftl::diag_cxx_std());
             if (!opt.level_given) opt.opt_level = max(opt.opt_level, u.opt_level);
             u.scan = scan_text(u.src, false);
             opt.isa |= pragma_program_isa(u.src, u.isa, u.scan.pragmas);
@@ -3594,6 +3610,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
+        // The newest of the objects, unless the link has a -std of its own.
+        if (newest_std && !opt.cxx_std) Ftl::diag_set_cxx_std(newest_std);
         if (opt.no_glibc_bridge) opt.link.glibc_bridge = false;
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
@@ -3669,7 +3687,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         forced.insert(0, opt.predefs);
         if (forced != head) src.replace(0, head.size(), forced);
         if (expand) {
-            plan.search_cxx = {cxx};
+            plan.search_cxx = {cxx}, plan.search_after = {opt.after_dirs.empty() ? ~usize{0} : usize(opt.after_from)};
             every_header = !plan.build(opt.input, forced.size(), std::move(src));
             String out = hygiene ? plan.text : std::move(plan.text);
             const Vec<LineMapEntry>* map = &plan.map;
@@ -3777,6 +3795,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.preprocess) {
         pp_text.input = std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input;
         pp_text.map = user_map, pp_text.markers = opt.linemarkers, pp_text.text = src;
+        const StringView in(opt.input), name = in.substr(in.rfind('/') + 1), ext = name.substr(min(name.size(), name.rfind('.')));
+        static constexpr StringView c_like[] = {"", ".c", ".cc", ".cp", ".cpp", ".cxx", ".c++", ".C", ".CPP", ".h", ".hh", ".hpp",
+                                                ".hxx", ".H", ".i", ".ii", ".inc", ".inl", ".tcc", ".ipp", ".cppm", ".ixx", ".S", ".s"};
+        pp_text.constants = !contains(c_like, ext);
         lx.preprocessed = [](void* arg, LexResult& l, usize base) {
             static_cast<PreprocessedText*>(arg)->write(l, base);
             return true;
@@ -4861,6 +4883,7 @@ int compile_main(Options& opt) {
             Vec<Unit> units;
             units.push_back(unit_from_source(opt, in));
             opt.input = in;
+            if (input_lang(opt, in) >= Options::Lang::Asm) take_forced_includes(opt.predefs);
             if (sources.size() > 1) catch_crashes({in});
             return compile(opt, &units, out.c_str());
         };
