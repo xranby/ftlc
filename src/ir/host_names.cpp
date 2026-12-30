@@ -205,9 +205,12 @@ static void check_import(Module& mod, const Function* irf, const Func* f) {
     if (const Type* t = host_abi(f, abi))
         fatal(f->loc, "'{}' is in a shared library, and FTLC cannot {} '{}' by value there: call it through a C function "
               "of the library that takes a pointer", irf->name, t == f->ty->base ? "take a result of" : "pass", Types::display(t));
-    if (abi.structs && abi.variadic)
-        fatal(f->loc, "'{}' is in a shared library, and FTLC cannot call a variadic function there that also passes or returns a "
-              "struct by value", irf->name);
+    const bool only_result = std::ranges::none_of(abi.params, [](const HostParam& p) { return p.kind == HostParam::Struct; });
+    if (abi.structs && abi.variadic && !(arch_info.arch == Arch::X64 && only_result))
+        fatal(f->loc, "'{}' is in a shared library, and FTLC cannot call a variadic function there that also passes "
+              "a struct by value, or on arm64 returns one", irf->name);
+    // The address of a large result goes first there too.
+    if (abi.variadic && abi.ret.memory) abi.structs = false;
     if (abi.structs || abi.variadic) mod.host_abis[irf] = std::move(abi);
 }
 

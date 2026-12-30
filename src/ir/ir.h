@@ -1025,6 +1025,15 @@ struct Module {
     u64 max_memory = 0;
     UnorderedMap<const Function*, Pair<String, String>> host_imports;
     UnorderedMap<const Function*, HostAbi> host_abis;
+    // Variables of shared libraries: the global is not the variable, but where the loader puts its address. And those
+    // of a shared library that others may use.
+    struct DataImport {
+        i32 slot;
+        String library, name;
+    };
+    Vec<DataImport> data_imports;
+    Vec<Pair<i32, String>> data_exports;
+    bool imports() const { return !host_imports.empty() || !data_imports.empty(); }
     Vec<Pair<Function*, String>> host_exports;
     // Functions given to a shared library to call, and the slot of the global __ftl_host_callbacks for the address of each.
     Vec<Pair<Function*, u32>> host_callbacks;

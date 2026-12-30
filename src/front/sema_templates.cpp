@@ -9000,6 +9000,11 @@ Type* Parser::overload_set_arg(Deduction& d, Type* pp, Expr* e) {
         for (Func* g = e->fn; g; g = g->next_overload) set.push_back(g);
         if (any_of(set, [](Func* g) { return !g->runtime; }))
             erase_if(set, [](Func* g) { return g->runtime; });
+#if !FTLC_CUDA
+        // A static function of a header that this file read for itself has another file's copy in the same set.
+        if (any_of(set, [](Func* g) { return g->view_exact; }) && any_of(set, [&](Func* g) { return !fn_hidden(g); }))
+            erase_if(set, [&](Func* g) { return g->view_exact && fn_hidden(g); });
+#endif
         if (set.size() == 1) return visible_func_type(set[0]);
 #if FTLC_CUDA
     } else if (e->fn->inst_of) {

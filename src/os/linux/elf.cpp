@@ -52,6 +52,7 @@ struct Imports {
         Vec<u8> adapter;   // instead of an entry, for a function that takes or returns a struct
         usize got_at = 0;  // where the adapter loads the address
         bool variadic = false;
+        bool maybe = false;  // of no library in particular, and null if there is none
     };
     // The functions called, each with a GOT slot, then those for the runtime's own table.
     Vec<StringView> libraries;
@@ -72,10 +73,13 @@ struct Imports {
     struct Export {
         StringView name;
         const Function* f;
+        i32 global = -1;  // or a variable
+        u32 size = 0;
     };
     Vec<Export> exports;
     usize soname_at = 0, run_path_at = 0, sym_off = 0;
-    usize called = 0, plt_size = 0;
+    usize called = 0, plt_size = 0, vars_from = 0;
+    Vec<i32> var_slots;  // of the variables, which come last in the list
     i32 pthread_table = -1;
     bool dynamic = false;
 
@@ -88,17 +92,19 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
     Imports im;
     // The start code left the thread pointer to the loader if the program was to import anything, so it needs one
     // even when no call is left.
-    if (m.host_imports.empty() && !shared_output) return im;
+    if (!m.imports() && !shared_output) return im;
     im.dynamic = true;
     if (shared_output)
         for (const auto& [f, name] : m.host_exports)
             if (!name.empty() && f->text_pos >= 0) im.exports.push_back({name, f});
+    for (const auto& [g, name] : m.data_exports) im.exports.push_back({name, nullptr, g, m.globals[usize(g)].size});
     auto import = [&](const Function* f) {
         auto it = m.host_imports.find(f);
         if (it == m.host_imports.end() || !im.index.try_emplace(f, im.list.size()).second) return;
         StringView library = it->second.first == "env" ? StringView("libc.so.6") : StringView(it->second.first);
-        if (find(im.libraries, library) == im.libraries.end()) im.libraries.push_back(library);
+        if (!library.empty() && find(im.libraries, library) == im.libraries.end()) im.libraries.push_back(library);
         Imports::One one{it->second.second, im.plt_size};
+        one.maybe = library.empty();
         if (auto abi = m.host_abis.find(f); abi != m.host_abis.end()) {
             one.variadic = abi->second.variadic;
 #if defined(FTL_ARCH_A64)
@@ -131,7 +137,8 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
 #if defined(FTL_OS_LINUX)
     Vec<const Function*> called;
     for (const auto& [f, slot] : m.host_callbacks) called.push_back(f);
-    for (const Imports::Export& e : im.exports) called.push_back(e.f);
+    for (const Imports::Export& e : im.exports)
+        if (e.f) called.push_back(e.f);
     for (const Function* f : called) {
         auto abi = m.host_abis.find(f);
         if (abi == m.host_abis.end() || f->text_pos < 0) continue;
@@ -150,6 +157,11 @@ Imports collect_imports(const LinkImage& img, const IR::Module& m) {
 #endif
     if (im.pthread_table >= 0)
         for (StringView n : host_pthread_names) im.list.push_back({n});
+    im.vars_from = im.list.size();
+    for (const auto& d : m.data_imports) {
+        im.list.push_back({d.name}), im.var_slots.push_back(d.slot);
+        if (find(im.libraries, StringView(d.library)) == im.libraries.end()) im.libraries.push_back(d.library);
+    }
     if (StringView libc = "libc.so.6"; im.libraries.empty()
         || (im.pthread_table >= 0 && find(im.libraries, libc) == im.libraries.end()))
         im.libraries.push_back(libc);
@@ -208,15 +220,17 @@ void build_import_meta(Imports& im, u64 at) {
         std::memcpy(&first, &im.meta[bucket], 4);
         put(chain, first);
         put(bucket, u32(k + 1));
-        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8{(1 << 4) | 2}, u8{0}, u16{1}, u64{0}, u64{0});
+        // A variable is protected: the library uses its own, so no program can have it in a copy.
+        const Imports::Export& e = im.exports[k - im.list.size()];
+        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8((1 << 4) | (e.f ? 2 : 1)), u8(e.f ? 0 : 3), u16{1}, u64{0}, u64{e.size});
     }
     im.sym_off = sym_off;
 
     for (usize k = 0; k < im.list.size(); ++k) {
         // st_name, st_info = GLOBAL|FUNC, st_other, st_shndx = SHN_UNDEF, st_value, st_size. The runtime's own are
         // WEAK: where a C library older than glibc 2.34 keeps them elsewhere, starting a thread fails, not the program.
-        u8 bind = k < im.called ? 1 : 2;
-        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8((bind << 4) | 2), u8{0}, u16{0}, u64{0}, u64{0});
+        u8 bind = (k < im.called && !im.list[k].maybe) || k >= im.vars_from ? 1 : 2;
+        put(sym_off + (k + 1) * dynsym_entry_size, name_off[k], u8((bind << 4) | (k >= im.vars_from ? 1 : 2)), u8{0}, u16{0}, u64{0}, u64{0});
     }
     std::memcpy(&im.meta[str_off], dynstr.data(), dynstr.size());
 
@@ -228,17 +242,18 @@ void build_import_meta(Imports& im, u64 at) {
 }
 
 // R_X86_64_JUMP_SLOT / R_AARCH64_JUMP_SLOT against the GOT and the runtime's table, once their addresses are known.
-void build_import_relocs(Imports& im, u64 got_at, u64 table_at, u64 plt_at, u64 text_at) {
+void build_import_relocs(Imports& im, u64 got_at, u64 table_at, u64 plt_at, u64 text_at, const Vec<u64>& glob_addr) {
     for (usize k = 0; k < im.exports.size(); ++k) {
-        u64 at = text_at + u64(im.exports[k].f->text_pos);
+        u64 at = im.exports[k].f ? text_at + u64(im.exports[k].f->text_pos) : glob_addr[usize(im.exports[k].global)];
         for (const Imports::Entry& e : im.entries)
-            if (e.to == im.exports[k].f) at = plt_at + e.at;
+            if (im.exports[k].f && e.to == im.exports[k].f) at = plt_at + e.at;
         std::memcpy(&im.meta[im.sym_off + (im.list.size() + k + 1) * dynsym_entry_size + 8], &at, 8);
     }
     constexpr u32 r_jump_slot = arch_info.arch == Arch::A64 ? 1026 : 7;
     usize rela_off = im.meta.size() - im.list.size() * 24;
     for (usize k = 0; k < im.list.size(); ++k) {
-        u64 slot = k < im.called ? got_at + k * got_entry_size : table_at + (k - im.called) * 8, info = (u64(k + 1) << 32) | r_jump_slot;
+        u64 slot = k < im.called ? got_at + k * got_entry_size : k < im.vars_from ? table_at + (k - im.called) * 8
+                                                               : glob_addr[usize(im.var_slots[k - im.vars_from])], info = (u64(k + 1) << 32) | r_jump_slot;
         usize at = rela_off + k * 24;
         std::memcpy(&im.meta[at], &slot, 8);
         std::memcpy(&im.meta[at + 8], &info, 8);
@@ -534,6 +549,8 @@ struct SymbolData {
 [[gnu::always_inline]] static inline void mark_live(const LinkImage& img, const IR::Module& m, Vec<u8>& glob_live,
                                                    Vec<u8>& str_live) {
     Vec<i32> work;
+    for (const auto& d : m.data_imports) glob_live[usize(d.slot)] = 1;
+    for (const auto& [g, name] : m.data_exports) glob_live[usize(g)] = 1, work.push_back(g);
     for (auto& r : img.relocs) {
         if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32 && r.kind != RelocKind::ImageOff32
@@ -840,7 +857,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                                                               shared_bare ? 0 : image_base + text_off + u64(fini->text_pos)});
         std::memcpy(image_at(import_dynamic_addr), dynamic.data(), dynamic.size());
     }
-    if (!im.empty()) build_import_relocs(im, got_addr, im.pthread_table < 0 ? 0 : glob_addr[im.pthread_table], plt_addr, image_base + text_off);
+    if (!im.empty()) build_import_relocs(im, got_addr, im.pthread_table < 0 ? 0 : glob_addr[im.pthread_table], plt_addr, image_base + text_off, glob_addr);
     if (!m.host_callbacks.empty())
         for (usize i = 0; i < m.globals.size(); ++i)
             if (glob_live[i] && callback_table(m, m.globals[i]))

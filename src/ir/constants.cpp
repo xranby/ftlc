@@ -517,7 +517,7 @@ void fold_unwritten_globals(Module& m) {
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
         // The linker fills this in for a program that imports from a shared library. In any other it stays zero,
         // and what depends on it folds away.
-        if ((name == "__ftl_host_pthread" || name == "__ftl_host_callbacks") && (!m.host_imports.empty() || shared_output)) written[g] = taken[g] = 1;
+        if ((name == "__ftl_host_pthread" || name == "__ftl_host_callbacks") && (m.imports() || shared_output)) written[g] = taken[g] = 1;
         if (glibc_bridge && name == "__ftl_glibc_bridge_dlsym") written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].tls) taken[g] = 1;
@@ -527,6 +527,8 @@ void fold_unwritten_globals(Module& m) {
             written[g] = taken[g] = 1;
 #endif
     }
+    for (const auto& d : m.data_imports) written[usize(d.slot)] = taken[usize(d.slot)] = 1;
+    for (const auto& [g, name] : m.data_exports) written[usize(g)] = !m.globals[usize(g)].readonly, taken[usize(g)] = 1;
     m.address_taken_globals = std::move(taken);
     m.written_globals = std::move(written);
     for_each_function(m, m.funcs, [&](Function& f) {
