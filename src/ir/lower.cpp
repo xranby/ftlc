@@ -1081,7 +1081,7 @@ class Lowerer {
         const usize k = usize(id - first_fn_stub) / Program::fn_stub_size;
         if (id < first_fn_stub || k >= prog_.fn_stubs.size()) return;
         const Func* f = host_target(prog_, prog_.fn_stubs[k]);
-        if (!host_callable(f))
+        if (!host_callable(f) && !from_shared_lib(f))
             fatal(loc, "'{}' is in a shared library, which cannot call the function passed to it: that must be defined in the "
                   "program, not be variadic, and take and return only types the library can know", callee->name);
     }
@@ -1106,11 +1106,14 @@ class Lowerer {
         Func* v = prog_.host_vcall[!rt->is_float() ? 0 : rt->size == 8 ? 1 : 2];
         const usize fixed = d->ty->params.size();
         usize ints = 0, floats = 0;
+        // FTLC passes a float as a double.
+        bool narrow_float = rt->kind == TypeKind::Float;
         for (const Type* p : d->ty->params) {
             if (p->kind == TypeKind::Ref ? p->copy_in : !p->is_scalar()) return nullptr;
             ++(p->is_float() ? floats : ints);
+            narrow_float |= p->kind == TypeKind::Float;
         }
-        if (!v || !(d->ty->variadic || d->ty->takes_va_list() || rt->kind == TypeKind::Float || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
+        if (!v || !(d->ty->variadic || d->ty->takes_va_list() || narrow_float || ints > 6 || floats > 8) || (rt->kind != TypeKind::Void && !rt->is_scalar() && rt->kind != TypeKind::Ref))
             return nullptr;
         const String* kinds = nullptr;
         if (d->ty->variadic) {
@@ -1136,9 +1139,13 @@ class Lowerer {
             if (x->ty == Ty::I32) x = emit(Op::SExt, Ty::I64, {x});
             emit(Op::Store, Ty::None, {to, x})->mem = x->ty;
         };
+        auto fixed_arg = [&](Inst* x, const Type* t) {
+            if (t->va_list) x = host_va_list(x);
+            return t->kind == TypeKind::Float && x->ty == Ty::F64 ? to_f32(x) : x;
+        };
         for (usize k = 0; k < fixed; ++k)
             if (k != d->fp_id)
-                pass(d->ty->params[k]->va_list ? host_va_list(c->ops[k]) : c->ops[k], d->ty->params[k]->is_float());
+                pass(fixed_arg(c->ops[k], d->ty->params[k]), d->ty->params[k]->is_float());
         for (usize k = 0; kinds && k < kinds->size(); ++k) {
             const bool is_float = (*kinds)[k] == 'f';
             pass(load(is_float ? Types::double_type : Types::long_type, offset(c->ops.back(), i64(k) * 8)), is_float);
