@@ -45,7 +45,7 @@ struct Decoder {
     const long count;
     Function* root = nullptr;
     Vec<Function*> own;
-    UnorderedMap<u64, Function*> outside;
+    UnorderedMap<u64, Vec<Function*>> outside;  // by address, one for each way it is called
     UnorderedMap<const Function*, u64> address_of;
 
     // Of the function at hand
@@ -149,16 +149,18 @@ struct Decoder {
         return c;
     }
     Function* foreign(u64 at, Ty ret) {
-        Function*& r = outside[at];
-        if (!r) {
-            r = arena().make<Function>();
-            r->name = "at" + std::to_string(at);
-            r->undefined = true;
-            r->ret_ty = ret;
-            for (const Inst* a : args) r->params.push_back(a->ty);
-            address_of[r] = at;
-        }
-        if (r->ret_ty != ret) fatal("jit: a function that returns two types");
+        Vec<Function*>& ways = outside[at];
+        for (Function* r : ways)
+            if (r->ret_ty == ret && r->params.size() == args.size()
+                && std::equal(args.begin(), args.end(), r->params.begin(), [](const Inst* a, Ty t) { return a->ty == t; }))
+                return r;
+        Function* r = arena().make<Function>();
+        r->name = "at" + std::to_string(at) + "." + std::to_string(ways.size());
+        r->undefined = true;
+        r->ret_ty = ret;
+        for (const Inst* a : args) r->params.push_back(a->ty);
+        address_of[r] = at;
+        ways.push_back(r);
         return r;
     }
     void begin(const FtlcJitIns& i) {
@@ -444,7 +446,8 @@ void compile(const FtlcJitIns* ins, long count, u64 isa, int level, FtlcJitCode*
             }
             for (Function* f : d.own)
                 if (f) f->~Function();
-            for (auto& [at, f] : d.outside) f->~Function();
+            for (auto& [at, ways] : d.outside)
+                for (Function* f : ways) f->~Function();
         }
     } bodies{m, d};
     d.run();

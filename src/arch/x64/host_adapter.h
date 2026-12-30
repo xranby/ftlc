@@ -15,7 +15,64 @@ struct HostAdapter {
     usize got_at = 0;  // the displacement of the call through the GOT
 };
 
+// For a variadic function that returns a small struct and takes none. Its arguments come as the convention has them, but
+// for the address of the result before them: each integer moves up by one register, and the first on the stack into the
+// last. How many are on the stack is not known here, so as many are copied as anybody passes; all are integers, as a call
+// with more than 8 floating-point arguments is refused.
+constexpr u32 most_stack_varargs = 32;
+inline HostAdapter host_variadic_adapter(const IR::HostAbi& abi) {
+    static constexpr Reg int_regs[] = {RDI, RSI, RDX, RCX, R8, R9};
+    constexpr i32 ints_at = -8, result = -32, frame_size = 32 + 8 * i32(most_stack_varargs);
+    constexpr bool small_result = true;
+    Asm a;
+    auto frame = [](i32 at) { return Mem{RBP, NoReg, 1, at}; };
+    // Copies from [r10] to `to`, reading and writing no byte past the end.
+    auto copy = [&](Mem to, u32 size) {
+        for (i32 at = 0; size;) {
+            const int n = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+            const Mem from{R10, NoReg, 1, at}, dst{to.base, NoReg, 1, to.disp + at};
+            if (n >= 4) a.mov_rm(RAX, from, n == 8);
+            else a.rm({0x0F, u8(n == 2 ? 0xB7 : 0xB6)}, RAX, from, false);
+            a.mov_mr(dst, RAX, n);
+            at += n, size -= u32(n);
+        }
+    };
+    a.push(RBP);
+    a.mov_rr(RBP, RSP, true);
+    a.alu_ri(Alu::Sub, RSP, frame_size, true);
+    a.mov_mr(frame(ints_at), RDI, 8);
+    for (i32 k = 0; k < i32(most_stack_varargs); ++k) {
+        a.mov_rm(R10, frame(16 + 8 * (k + 1)), true);
+        a.mov_mr(Mem{RSP, NoReg, 1, 8 * k}, R10, 8);
+    }
+    for (u32 k = 0; k < 5; ++k) a.mov_rr(int_regs[k], int_regs[k + 1], true);
+    a.mov_rm(R9, frame(16), true);
+    a.byte(0xB8), a.u32le(8);  // mov eax, 8: the floating-point registers there may be something in
+    a.byte(0xFF), a.byte(0x15);
+    const usize got_at = a.pos();
+    a.u32le(0);
+    if (small_result) {
+        for (u32 w = 0, ints = 0, floats = 0; w < 2; ++w) {
+            if (!(abi.ret.used >> w & 1)) continue;
+            const Mem to = frame(result + 8 * i32(w));
+            if (abi.ret.ints >> w & 1) a.mov_mr(to, ints++ ? RDX : RAX, 8);
+            else if (abi.ret.vector) a.movups_mr(to, XMM0);
+            else a.movsd_mr(to, floats++ ? XMM1 : XMM0);
+        }
+        a.lea(R10, frame(result));
+        a.mov_rm(RCX, frame(ints_at), true);
+        copy(Mem{RCX, NoReg, 1, 0}, abi.ret.size);
+    }
+    a.byte(0xC9), a.byte(0xC3);
+    HostAdapter made;
+    made.got_at = got_at;
+    made.code.assign(a.code.data(), a.code.data() + a.code.size());
+    made.code.resize((made.code.size() + 15) & ~usize(15), 0xCC);
+    return made;
+}
+
 inline HostAdapter host_adapter(const IR::HostAbi& abi, StringView name) {
+    if (abi.variadic) return host_variadic_adapter(abi);
     using Param = IR::HostParam;
     static constexpr Reg int_regs[] = {RDI, RSI, RDX, RCX, R8, R9};
     constexpr u32 max_frame = 1u << 20;
