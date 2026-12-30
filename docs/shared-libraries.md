@@ -68,9 +68,11 @@ makes a library for x86-64 or arm64 Linux that any program can link with or load
 function with external linkage, or with `-fvisibility=hidden` those declared with
 `__attribute__((visibility("default")))`; `#pragma GCC visibility` is not looked at yet. C++ functions of namespace scope go by their mangled
 names, and one with a `std::string` or `std::vector` takes that of libstdc++. What cannot be called from outside is left out
-with a `-Wexport` warning: a function with another type that only FTLC lays out so. Member functions, templates and
-variables are not exported.
+with a `-Wexport` warning: a function with another type that only FTLC lays out so. Member functions and templates
+are not exported, and variables only if declared `visibility("default")`. A program of gcc's that uses one needs `-fPIC`.
 
+- With `-Wl,-z,undefs` it may call functions that nothing on the command line defines: the loader takes those of that name
+  from what the program has loaded, and a call of one that is not there crashes.
 - It has FTLC's own C and C++ runtime in it, with its own `stdout`. Its own calls of `malloc`, `free`, `strdup`,
   `getline`, `exit` and the like are the system's, so memory can be passed on and freed by others. A `FILE*` cannot be
   passed on.
@@ -127,6 +129,8 @@ executable is no longer self-contained.
   pointers, `long double` and `__int128` work. More than 1023 words of arguments on the stack are not supported.
 - **An exception cannot leave a callback:** the library's code in between would not see it. The program ends as for one
   that is not caught.
+- **The address of a library's variable** cannot be in the initializer of a global one. Otherwise `extern` variables of
+  libraries can be used like any other, but for thread-local ones.
 - **A variadic function** of a library can be called by name or through a pointer that came from the library, with numbers
   and pointers for its variable arguments. A `va_list` can be passed to either.
 - **Symbol versioning is not honoured.** A version suffix in the library's dynamic symbol table is dropped and

@@ -3345,6 +3345,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Vec<usize> tu_starts_;
     bool adl_unit_hides(const Func* f, const Vec<Type*>& classes) const;
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
+    // For the name of a type that is no class, whose Type may have many names. Pointers are multiples of 4 and those above odd.
+    static const void* alias_view_key(u32 ns, u32 sym) { return reinterpret_cast<const void*>(uptr(ns) << 34 | uptr(sym) << 2 | 2); }
     static bool class_template_entry(const Entry& e) {
         return e.kind == EntryKind::Template && static_cast<const TemplateDef*>(e.p)->is_class;
     }

@@ -1034,6 +1034,9 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && (depth() > 0 || stack.back().ns == cur_ns_)
         && !(view_filter_ && !stack.back().rt && (stack.back().kind == EntryKind::Type || class_template_entry(stack.back()))
              && view_hides(stack.back().p))
+        && !(view_filter_ && !stack.back().rt && stack.back().kind == EntryKind::Type && depth() == 0 && class_body_depth_ == 0
+             && in_tu_main(loc.line ? loc : peek().loc()) && !in_group_header(loc.line ? loc : peek().loc())
+             && view_hides(alias_view_key(cur_ns_, sym)))
         && !(
             (kind == EntryKind::Type || kind == EntryKind::Template || kind == EntryKind::EnumConst)
             && stack.back().kind == kind
@@ -1076,6 +1079,8 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && (kind == EntryKind::Type ? static_cast<Type*>(p)->is_class()
                                     : kind == EntryKind::Template && static_cast<TemplateDef*>(p)->is_class))
         tu_view_decls_[p].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
+    else if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && cxx() && kind == EntryKind::Type)
+        tu_view_decls_[alias_view_key(cur_ns_, sym)].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
     if (tu_main_lines_ && depth() == 0 && class_body_depth_ == 0) {
         SrcLoc at = loc.line ? loc : peek().loc();
         if ((kind != EntryKind::Namespace || p) && in_tu_main(at)

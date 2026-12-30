@@ -10,6 +10,7 @@ struct PreprocessedText {
     const char* input = nullptr;
     const Vec<LineMapEntry>* map = nullptr;
     bool markers = true;
+    bool constants = false;  // the headers' as numbers, for text that is not C
     StringView text;
     Vec<usize> line_starts;
     String out;
@@ -104,6 +105,11 @@ struct PreprocessedText {
             }
             String text = t.kind == Tok::EmbedLit ? embed_text(lx, t) : spell_token(lx, t);
             text.insert(0, global_std_text(t));
+            if (constants && t.kind == Tok::Ident && !lx.includes.empty())
+                if (const HeaderInt* c = pp_limit(t.sym)) {
+                    text = c->t == 'u' || c->t == 'U' ? std::to_string(u64(c->v)) + "U" : std::to_string(c->v);
+                    if (c->v < 0 && c->t != 'u') text = "(" + text + ")";
+                }
             if (t.kind == Tok::Ident && prev && prev->line == t.line && prev->col == t.col && !line_start
                 && (prev->kind == Tok::StrLit || prev->kind == Tok::CharLit || prev->kind == Tok::IntLit
                     || prev->kind == Tok::FloatLit)

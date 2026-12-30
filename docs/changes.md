@@ -18,6 +18,17 @@
 - `-fvisibility=hidden` exports only what is declared `visibility("default")`.
 - `*(T**)&member = x` may write a const member, as with other compilers.
 - Before `::` a class or a typedef is found though an enumerator of its name hides it.
+- `-idirafter` directories are only for headers FTLC has none of its own for, so `-idirafter /usr/include` finds other
+  libraries' headers.
+- Programs can use the variables of shared libraries, and libraries export those declared `visibility("default")`.
+- `-shared -Wl,-z,undefs` leaves undefined functions to be found when the library is loaded.
+- A header read again by a second file, as its macros differ: its static functions can be template arguments, its unnamed
+  classes that declare an object are one class, and what it includes counts as included.
+- On x86-64, a variadic function of a library may return a struct.
+- A `-pie` program that uses a shared library could crash when it exited.
+- Objects keep the `-std` they were compiled with, and linking them uses the newest.
+- `-E` of a file that is not C by its name, such as a template of another language, has system constants as numbers.
+- A file may name a type like one of a header that only other files of the program include.
 - C++ and C files together: a header's static function no longer hides the inline ones it overloads in the second file on.
 - The C++ overloads of `<math.h>` and the like are there also if a header is included by a macro's name.
 - A shared library with a pointer at an unaligned address, or a thread-local one that starts as an address, loads.

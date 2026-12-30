@@ -1596,6 +1596,21 @@ Type* Parser::struct_spec() {
             }
         }
     }
+    // One of a header that has no name but declares an object, for another file that reads the header itself: the same
+    // class, or what is deduced from the object in one file would not fit what it is in the other.
+    if (cxx() && anon && !cxx_td_key && tu_main_lines_ && depth() == 0 && !nested_outer_ && class_body_depth_ == 0 && is(Tok::LBrace)
+        && !in_runtime() && (!in_tu_main(loc) || in_group_header(loc))) {
+        usize k = closer(pos_) + 1;
+        while (toks_[k].kind == Tok::KwStatic || toks_[k].kind == Tok::KwConst || toks_[k].kind == Tok::KwConstexpr) ++k;
+        if (toks_[k].kind == Tok::Ident) {
+            cxx_td_key = interner().intern("object " + ns_prefix(cur_ns_) + String(interner().name(toks_[k].sym)));
+            if (auto it = tags_.find(cxx_td_key); it != tags_.end() && it->second->sd->complete && it->second->sd->def_unit != tu_count_
+                && tu_first_difference(it->second->sd->def_pos, pos_) == SIZE_MAX) {
+                skip_class_body();
+                return it->second;
+            }
+        }
+    }
     Type** rt_slot = nullptr;
     if (!cxx() && !anon && !runtime_tags_.empty() && in_runtime())
         if (auto it = runtime_tags_.find(key); it != runtime_tags_.end()) rt_slot = &it->second;
