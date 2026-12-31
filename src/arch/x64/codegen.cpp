@@ -9087,10 +9087,6 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         for (u8 b : {0x48, 0x83, 0xC4, 0x08, 0xC3}) img.a.byte(b);
         return;
     }
-    if (Function* first = find_function(m, "__ftl_host_begin")) {
-        img.a.mov_rr(RDI, RDX, true);
-        img.add_call(img.a.call(), first);
-    }
     auto address = [&](Reg r, i32 g) {
         img.a.rip_rel = true;
         img.a.lea(r, Mem{NoReg, NoReg, 1, 0});
@@ -9114,6 +9110,11 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         }
         img.a.mov_r_i32(RAX, 158);
         img.a.syscall();
+    }
+    // It has thread-locals: only after the program has its own block for them, if no loader made one.
+    if (Function* first = find_function(m, "__ftl_host_begin")) {
+        img.a.mov_rr(RDI, RDX, true);
+        img.add_call(img.a.call(), first);
     }
     constexpr StringView gate = "__ftl_cpu_gate";
     bool own_gate = false;

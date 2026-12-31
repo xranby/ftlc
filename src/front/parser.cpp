@@ -273,6 +273,8 @@ Program Parser::run() {
         drain_lazy();
     }
     if constexpr (target_os_linux) bridge_host_layouts();
+    if (glibc_bridge && fn_stubs())
+        fatal(SrcLoc{}, "a function with an import_module attribute makes the loader start the program, where dlopen works as it is: leave out -fdlopen");
     if (fn_stubs()) {
         auto runtime_var = [&](StringView n) -> Var* {
             const Entry* e = lookup(interner().intern(n));

@@ -140,13 +140,10 @@ executable is no longer self-contained.
   by name. The attribute works on macOS, Windows and WASI.
 - **A struct cannot be passed by value through a function pointer that came from a library**, such as from `dlsym`. That is
   not diagnosed. Calling the function by name works.
-- **`dlopen` needs a program that loads a library already.** There, and in a shared library, `dlopen`, `dlsym`, `dladdr`
-  and the others are the system's. In a static program `dlopen` returns null; importing any function from `libc.so.6`
-  makes it a dynamic one:
-
-  ```c
-  __attribute__((import_module("libc.so.6"), import_name("gnu_get_libc_version"))) const char* libc_version(void);
-  ```
+- **`dlopen` needs a program that loads a library already, or `-fdlopen`.** In the first, and in a shared library, `dlopen`,
+  `dlsym`, `dladdr` and the others are the system's, and all above holds for what they open. For a program that loads none
+  see [the next chapter](#opening-one-at-run-time-with--fdlopen); with both, `-fdlopen` changes nothing. In any other
+  program `dlopen` returns null.
 - **Thread and signal functions from `dlsym` are the system's**, and do not know FTLC's `pthread_t`, attributes or signal
   handlers. `sigaction`, `pthread_setname_np`, `pthread_getname_np`, `pthread_getcpuclockid` and
   `pthread_condattr_setclock` are FTLC's there too.
