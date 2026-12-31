@@ -2349,6 +2349,8 @@ void Parser::unit_header_statics() {
         if (Cuda::on() && Cuda::space_of(v) != Cuda::Space::None) continue;
 #else
         if (v->tls_dyn || !v->global || v->header_code_use) continue;
+        // The next file may have the one that no file has used yet, unless it points to another, of which it gets a copy.
+        if (!v->referenced && !v->addr_taken && v->relocs().empty()) continue;
 #endif
         auto& st = table_[sym];
         usize i = st.size();
