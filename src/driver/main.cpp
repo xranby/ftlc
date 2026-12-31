@@ -4974,6 +4974,8 @@ int compile_main(Options& opt) {
         Ftl::set_shared_output(opt.soname.empty() ? out.substr(out.rfind('/') + 1) : StringView(opt.soname));
         opt.link.pie = true, Ftl::shared_bare = opt.bare;
     }
+    // The system's dlopen is there already, without a second way to start.
+    if (opt.shared || !Ftl::linked_shared_libs.empty()) opt.link.glibc_bridge = false, opt.no_glibc_bridge = true;
     if (opt.inputs.size() == 1 && !opt.shared && !is_object_path(opt.input) && !libs_linked
 #if FTLC_CUDA
         && (opt.assembly || opt.emit_ir || !uses_openmp(opt, {}))

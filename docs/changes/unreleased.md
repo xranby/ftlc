@@ -31,7 +31,7 @@
 - The C++ overloads of `<math.h>` and the like are there also if a header is included by a macro's name.
 - A shared library with a pointer at an unaligned address, or a thread-local one that starts as an address, loads.
 - `-shared -nostartfiles`: code without any startup, a few kilobytes, for JIT compilers.
-- `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them.
+- `-Wl,-rpath` for programs and libraries that load others, on Linux, and the system's `dlopen` and `dlsym` in them. There `-fdlopen` changes nothing.
 - Templates: a non-type parameter's type is looked up in the class it is in; `T* volatile*` in one; overloads told apart
   only by an `enable_if` in the result; an explicit instantiation of a member template deduces the arguments left out, and
   picks the overload; a member class template of a nested class can be defined outside; and a parameter named like a
@@ -43,3 +43,4 @@
 - `<utmpx.h>`, the `Elf32_` types, `struct _libc_fpstate`, `TRAP_BRKPT`, `MIN` and `MAX` of `<sys/param.h>`.
 - `<linux/loop.h>`, on Linux.
 - `<netinet/ip.h>`, `<netinet/ip_icmp.h>`, `<netinet/icmp6.h>`, `P_tmpdir`, `__xpg_strerror_r`, `_SC_IOV_MAX` and `BLKGETSIZE64`.
+- A program linked with `-lname` that calls nothing of the library can use `dlopen`, and no longer crashes as it starts.

@@ -1033,7 +1033,9 @@ struct Module {
     };
     Vec<DataImport> data_imports;
     Vec<Pair<i32, String>> data_exports;
-    bool imports() const { return !host_imports.empty() || !data_imports.empty(); }
+    // The loader starts the program though it calls nothing of a library itself, as it uses dlopen.
+    bool loader = false;
+    bool imports() const { return loader || !host_imports.empty() || !data_imports.empty(); }
     Vec<Pair<Function*, String>> host_exports;
     // Functions given to a shared library to call, and the slot of the global __ftl_host_callbacks for the address of each.
     Vec<Pair<Function*, u32>> host_callbacks;

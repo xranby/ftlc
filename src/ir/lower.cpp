@@ -607,6 +607,7 @@ class Lowerer {
         if (!prog.fn_stubs.empty() || !linked_shared_libs.empty())
             for (Function* f : mod.funcs)
                 if (f->is_runtime && f->name == "__ftl_host_begin") mod.host_exports.push_back({f, String()});
+                else if (f->is_runtime && !shared_output && (f->name == "dlopen" || f->name == "dlsym")) mod.loader = true;
 #endif
         // A call nothing on the command line defines, but a shared library given with -l does: bind it
         // there, the way import_module/import_name would have.
