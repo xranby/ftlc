@@ -12,7 +12,12 @@ long __ftl_tls_info[5] = {1, 1, 1, 64, 1};
 long __ftl_host_pthread[31];
 // 1 in a shared library, where the compiler sets it and what depends on it stays.
 long __ftl_in_shared;
+#if defined(__wasi__)
+// There are no shared libraries, so nothing gets here.
+long __ftl_host_call(long, long, long, long, long) { return 0; }
+#else
 long __ftl_host_call(long a, long b, long c, long d, long fn);
+#endif
 #endif
 void __ftl_ssp_init(void) {
   const unsigned char* r = (const unsigned char*)__ftl_auxval(25);
