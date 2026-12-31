@@ -46,3 +46,4 @@
 - A program linked with `-lname` that calls nothing of the library can use `dlopen`, and no longer crashes as it starts.
 - Several files at once: a header read again by a second file may have a function template named like one of `std`, as
   `clamp`, with the whole standard library included.
+- Several files at once need less memory when their headers have many static variables: 180 files of HotSpot take half.
