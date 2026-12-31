@@ -3793,6 +3793,14 @@ void Parser::template_decl(TemplateDef* pre) {
             if (global_template(x) && x.in_std == in_user_std_) e = &x;
     }
 #endif
+    // One that only another file has seen is hidden here, behind the library's of that name.
+    if (tu_main_lines_ && e && e->rt && !in_runtime())
+        for (const Entry& x : table_[name])
+            if (x.kind == EntryKind::Template && !x.rt && !x.member && x.depth == depth() && x.ns == td->ns
+                && !static_cast<TemplateDef*>(x.p)->is_class) {
+                e = &x;
+                break;
+            }
     if (e && e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class && e->rt == in_runtime()
         && static_cast<TemplateDef*>(e->p)->ns == td->ns) {
         TemplateDef* t = static_cast<TemplateDef*>(e->p);

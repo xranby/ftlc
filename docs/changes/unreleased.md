@@ -44,3 +44,5 @@
 - `<linux/loop.h>`, on Linux.
 - `<netinet/ip.h>`, `<netinet/ip_icmp.h>`, `<netinet/icmp6.h>`, `P_tmpdir`, `__xpg_strerror_r`, `_SC_IOV_MAX` and `BLKGETSIZE64`.
 - A program linked with `-lname` that calls nothing of the library can use `dlopen`, and no longer crashes as it starts.
+- Several files at once: a header read again by a second file may have a function template named like one of `std`, as
+  `clamp`, with the whole standard library included.
