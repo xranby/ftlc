@@ -42,7 +42,9 @@ struct DataSpan {
     Vec<u32> strings, globals;
     u64 pool = 0;
     explicit DataSpan(const Module& m) {
-        u64 at = 0x10040;
+        // The dynamic section, the table of a shared library's functions and what calls them come between text and data.
+        u64 at = 0x10040 + (m.imports() ? 0x2000 + 0x40 * (m.host_imports.size() + m.data_imports.size() + m.host_callbacks.size())
+                                              + 0x400 * m.host_abis.size() : 0);
         auto put = [&](Vec<u32>& to, usize i, u64 size) { at += size, to[i] = u32(min(at, adr_reach)); };
         strings.assign(m.strings.size(), 0), globals.assign(m.globals.size(), u32(adr_reach));
         for (usize i = 0; i < m.strings.size(); ++i) put(strings, i, m.strings[i].size() + 1);
