@@ -1,0 +1,18 @@
+80000
+285
+true
+m0 m1 m2 m3 m4 producer
+done async!
+async!
+signalled
+interrupted false
+1000 150000
+tl 7
+8
+31
+true true 1k
+later
+Exception in thread "bad" java.lang.IllegalStateException: in thread
+main ends
+last
+rc=0

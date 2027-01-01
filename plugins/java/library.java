@@ -7,10 +7,12 @@ public class Object {
     public boolean equals(Object o) { return this == o; }
     protected native Object clone() throws CloneNotSupportedException;
     public String toString() { return getClass().getName() + "@" + Integer.toHexString(hashCode()); }
-    public final void notify() {}
-    public final void notifyAll() {}
-    public final void wait() throws InterruptedException { throw new IllegalMonitorStateException("there is one thread: nothing can wake it"); }
-    public final void wait(long ms) throws InterruptedException { Thread.sleep(ms); }
+    public final native void notify();
+    public final native void notifyAll();
+    private native boolean wait0(long ns);
+    public final void wait() throws InterruptedException { if (!wait0(-1)) throw new InterruptedException(); }
+    public final void wait(long ms) throws InterruptedException { if (!wait0(ms == 0 ? -1 : ms * 1000000)) throw new InterruptedException(); }
+    public final void wait(long ms, int ns) throws InterruptedException { wait(ns > 0 ? ms + 1 : ms); }
 }
 //// java/lang/String
 package java.lang;
@@ -38,7 +40,10 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     public String(byte[] b) { value = decode(b, 0, b.length); }
     public String(byte[] b, int off, int n) { value = decode(b, off, n); }
     public String(byte[] b, java.nio.charset.Charset cs) { this(b, 0, b.length, cs); }
-    public String(byte[] b, int off, int n, java.nio.charset.Charset cs) { if (cs.isLatin()) { value = new char[n]; for (int i = 0; i < n; i++) value[i] = (char) (b[off + i] & 0xff); } else value = decode(b, off, n); }
+    public String(byte[] b, int hi, int off, int n) { this(b, off, n, java.nio.charset.StandardCharsets.ISO_8859_1); }
+    public String(byte[] b, String cs) { this(b, java.nio.charset.Charset.forName(cs)); }
+    public String(byte[] b, int off, int n, String cs) { this(b, off, n, java.nio.charset.Charset.forName(cs)); }
+    public String(byte[] b, int off, int n, java.nio.charset.Charset cs) { value = cs.isUtf8() ? decode(b, off, n) : cs.decode(b, off, n); }
     public String(StringBuilder b) { value = b.toString().value; }
     public String(StringBuffer b) { value = b.toString().value; }
     String(char[] v, boolean shared) { value = v; }
@@ -188,7 +193,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     public char[] toCharArray() { return value.clone(); }
     public void getChars(int b, int e, char[] d, int at) { System.arraycopy(value, b, d, at, e - b); }
     public byte[] getBytes() { return utf8(); }
-    public byte[] getBytes(java.nio.charset.Charset c) { if (!c.isLatin()) return utf8(); byte[] b = new byte[value.length]; for (int i = 0; i < b.length; i++) b[i] = value[i] < 256 ? (byte) value[i] : (byte) '?'; return b; }
+    public byte[] getBytes(String c) { return getBytes(java.nio.charset.Charset.forName(c)); }
+    public byte[] getBytes(java.nio.charset.Charset c) { return c.isUtf8() ? utf8() : c.encode(value); }
     public String toString() { return this; }
     public String intern() { if (interned == null) interned = new HashMap<>(); String s = interned.putIfAbsent(this, this); return s == null ? this : s; }
     public <R> R transform(Function<? super String, ? extends R> f) { return f.apply(this); }
@@ -488,6 +494,7 @@ public final class Integer extends Number implements Comparable<Integer> {
     public static Integer valueOf(String s) { return valueOf(parseInt(s, 10)); }
     public static Integer valueOf(String s, int r) { return valueOf(parseInt(s, r)); }
     public static int parseInt(String s) { return parseInt(s, 10); }
+    public static int parseInt(CharSequence s, int a, int b, int r) { return parseInt(s.subSequence(a, b).toString(), r); }
     public static int parseInt(String s, int r) {
         if (s == null) throw new NumberFormatException("Cannot parse null string: null");
         int i = 0, n = s.length();
@@ -559,7 +566,9 @@ public final class Integer extends Number implements Comparable<Integer> {
     public static int reverseBytes(int i) { int r = 0; for (int k = 0; k < 4; k++) { r = (r << 8) | (i & 0xff); i >>>= 8; } return r; }
     public static int hashCode(int v) { return v; }
     public static long toUnsignedLong(int v) { return v & 0xffffffffL; }
-    public static Integer getInteger(String s) { return null; }
+    public static Integer getInteger(String s) { return getInteger(s, null); }
+    public static Integer getInteger(String s, int d) { Integer i = getInteger(s, null); return i == null ? valueOf(d) : i; }
+    public static Integer getInteger(String s, Integer d) { String v = System.getProperty(s); try { return v == null ? d : decode(v); } catch (NumberFormatException e) { return d; } }
     public int hashCode() { return hashCode(value); }
     public boolean equals(Object o) { return o instanceof Integer i && i.value == value; }
     public int compareTo(Integer o) { return compare(value, o.value); }
@@ -656,7 +665,9 @@ public final class Long extends Number implements Comparable<Long> {
     public static long reverseBytes(long i) { long r = 0; for (int k = 0; k < 8; k++) { r = (r << 8) | (i & 0xff); i >>>= 8; } return r; }
     public static int hashCode(long v) { return (int) (v ^ (v >>> 32)); }
     
-    public static Long getInteger(String s) { return null; }
+    public static Long getLong(String s) { return getLong(s, null); }
+    public static Long getLong(String s, long d) { Long i = getLong(s, null); return i == null ? valueOf(d) : i; }
+    public static Long getLong(String s, Long d) { String v = System.getProperty(s); try { return v == null ? d : decode(v); } catch (NumberFormatException e) { return d; } }
     public int hashCode() { return hashCode(value); }
     public boolean equals(Object o) { return o instanceof Long i && i.value == value; }
     public int compareTo(Long o) { return compare(value, o.value); }
@@ -671,6 +682,7 @@ public final class Long extends Number implements Comparable<Long> {
 //// java/lang/Short
 package java.lang;
 public final class Short extends Number implements Comparable<Short> {
+    public static final Class<Short> TYPE = (Class<Short>) (Class) short.class;
     public static final short MIN_VALUE = -32768, MAX_VALUE = 32767;
     public static final int SIZE = 16, BYTES = 2;
     private final short value;
@@ -682,6 +694,7 @@ public final class Short extends Number implements Comparable<Short> {
     public static short parseShort(String s) { return parseShort(s, 10); }
     public static short parseShort(String s, int r) { int i = Integer.parseInt(s, r); if (i < MIN_VALUE || i > MAX_VALUE) throw new NumberFormatException("Value out of range. Value:\"" + s + "\" Radix:" + r); return (short) i; }
     public static String toString(short v) { return Integer.toString(v); }
+    public static short reverseBytes(short i) { return (short) (((i & 0xff00) >> 8) | (i << 8)); }
     public static int compare(short a, short b) { return a - b; }
     public static int hashCode(short v) { return v; }
     public static int toUnsignedInt(short v) { return v & 0xffff; }
@@ -700,6 +713,7 @@ public final class Short extends Number implements Comparable<Short> {
 //// java/lang/Byte
 package java.lang;
 public final class Byte extends Number implements Comparable<Byte> {
+    public static final Class<Byte> TYPE = (Class<Byte>) (Class) byte.class;
     public static final byte MIN_VALUE = -128, MAX_VALUE = 127;
     public static final int SIZE = 8, BYTES = 1;
     private final byte value;
@@ -729,6 +743,7 @@ public final class Byte extends Number implements Comparable<Byte> {
 //// java/lang/Double
 package java.lang;
 public final class Double extends Number implements Comparable<Double> {
+    public static final Class<Double> TYPE = (Class<Double>) (Class) double.class;
     public static final double POSITIVE_INFINITY = 1.0d / 0.0d, NEGATIVE_INFINITY = -1.0d / 0.0d, NaN = 0.0d / 0.0d;
     public static final double MAX_VALUE = 0x1.fffffffffffffP+1023, MIN_VALUE = 4.9e-324, MIN_NORMAL = 0x1.0p-1022;
     public static final int SIZE = 64, BYTES = 8, MAX_EXPONENT = 1023, MIN_EXPONENT = -1022, PRECISION = 53;
@@ -771,6 +786,7 @@ public final class Double extends Number implements Comparable<Double> {
 //// java/lang/Float
 package java.lang;
 public final class Float extends Number implements Comparable<Float> {
+    public static final Class<Float> TYPE = (Class<Float>) (Class) float.class;
     public static final float POSITIVE_INFINITY = 1.0f / 0.0f, NEGATIVE_INFINITY = -1.0f / 0.0f, NaN = 0.0f / 0.0f;
     public static final float MAX_VALUE = 0x1.fffffeP+127f, MIN_VALUE = 1.4e-45f, MIN_NORMAL = 0x1.0p-126f;
     public static final int SIZE = 32, BYTES = 4, MAX_EXPONENT = 127, MIN_EXPONENT = -126, PRECISION = 24;
@@ -813,6 +829,7 @@ public final class Float extends Number implements Comparable<Float> {
 //// java/lang/Boolean
 package java.lang;
 public final class Boolean implements java.io.Serializable, Comparable<Boolean> {
+    public static final Class<Boolean> TYPE = (Class<Boolean>) (Class) boolean.class;
     public static final Boolean TRUE = new Boolean(true), FALSE = new Boolean(false);
     private final boolean value;
     public Boolean(boolean v) { value = v; }
@@ -825,7 +842,7 @@ public final class Boolean implements java.io.Serializable, Comparable<Boolean> 
     public static boolean logicalAnd(boolean a, boolean b) { return a & b; }
     public static boolean logicalOr(boolean a, boolean b) { return a | b; }
     public static boolean logicalXor(boolean a, boolean b) { return a ^ b; }
-    public static boolean getBoolean(String n) { return false; }
+    public static boolean getBoolean(String n) { return "true".equalsIgnoreCase(System.getProperty(n)); }
     public boolean booleanValue() { return value; }
     public int hashCode() { return hashCode(value); }
     public boolean equals(Object o) { return o instanceof Boolean b && b.value == value; }
@@ -835,6 +852,7 @@ public final class Boolean implements java.io.Serializable, Comparable<Boolean> 
 //// java/lang/Character
 package java.lang;
 public final class Character implements java.io.Serializable, Comparable<Character> {
+    public static final Class<Character> TYPE = (Class<Character>) (Class) char.class;
     public static final char MIN_VALUE = 0, MAX_VALUE = 0xffff;
     public static final int MIN_RADIX = 2, MAX_RADIX = 36, SIZE = 16, BYTES = 2, MIN_CODE_POINT = 0, MAX_CODE_POINT = 0x10ffff, MIN_SUPPLEMENTARY_CODE_POINT = 0x10000;
     public static final char MIN_HIGH_SURROGATE = 0xd800, MAX_HIGH_SURROGATE = 0xdbff, MIN_LOW_SURROGATE = 0xdc00, MAX_LOW_SURROGATE = 0xdfff, MIN_SURROGATE = 0xd800, MAX_SURROGATE = 0xdfff;
@@ -920,6 +938,8 @@ public final class Character implements java.io.Serializable, Comparable<Charact
     public static final byte UNASSIGNED = 0, UPPERCASE_LETTER = 1, LOWERCASE_LETTER = 2, NON_SPACING_MARK = 6, DECIMAL_DIGIT_NUMBER = 9, OTHER_SYMBOL = 28;
     public static int getType(int c) { return isDigit(c) ? DECIMAL_DIGIT_NUMBER : isUpperCase(c) ? UPPERCASE_LETTER : isLowerCase(c) ? LOWERCASE_LETTER : c >= 0x300 && c < 0x370 ? NON_SPACING_MARK : OTHER_SYMBOL; }
     public static int getType(char c) { return getType((int) c); }
+    public static int offsetByCodePoints(CharSequence s, int i, int n) { for (; n > 0; n--) i += charCount(codePointAt(s, i)); for (; n < 0; n++) i -= charCount(codePointBefore(s, i)); return i; }
+    public static final byte SPACE_SEPARATOR = 12, LINE_SEPARATOR = 13, PARAGRAPH_SEPARATOR = 14, CONTROL = 15, FORMAT = 16, OTHER_LETTER = 5, MODIFIER_LETTER = 4, TITLECASE_LETTER = 3, COMBINING_SPACING_MARK = 8, ENCLOSING_MARK = 7;
     public static int codePointOf(String n) { throw new IllegalArgumentException("names of characters are not here: " + n); }
     public static int compare(char a, char b) { return a - b; }
     public static int hashCode(char v) { return v; }
@@ -1014,7 +1034,14 @@ public final class Math {
     public static double ulp(double d) { d = abs(d); return d > Double.MAX_VALUE || d != d ? d : d == Double.MAX_VALUE ? 0x1.0p971 : Double.longBitsToDouble(Double.doubleToRawLongBits(d) + 1) - d; }
     public static int getExponent(double d) { return (int) ((Double.doubleToRawLongBits(d) >>> 52) & 0x7ff) - 1023; }
     public static int getExponent(float d) { return ((Float.floatToRawIntBits(d) >>> 23) & 0xff) - 127; }
+    public static float scalb(float d, int n) { return (float) scalb((double) d, n); }
+    public static double nextAfter(double a, double b) { return b > a ? nextUp(a) : b < a ? nextDown(a) : b; }
+    public static float nextUp(float d) { return d == 0 ? Float.MIN_VALUE : d < Float.POSITIVE_INFINITY ? Float.intBitsToFloat(Float.floatToRawIntBits(d) + (d > 0 ? 1 : -1)) : d; }
+    public static float nextDown(float d) { return -nextUp(-d); }
+    public static float nextAfter(float a, double b) { return b > a ? nextUp(a) : b < a ? nextDown(a) : (float) b; }
+    public static float ulp(float d) { d = abs(d); return d >= Float.MAX_VALUE || d != d ? d : nextUp(d) - d; }
     public static double scalb(double d, int n) { while (n > 1000) { d *= 0x1.0p1000; n -= 1000; } while (n < -1000) { d *= 0x1.0p-1000; n += 1000; } return d * Double.longBitsToDouble((long) (n + 1023) << 52); }
+    public static double nextDown(double d) { return -nextUp(-d); }
     public static double nextUp(double d) { return d == 0 ? Double.MIN_VALUE : d < Double.POSITIVE_INFINITY ? Double.longBitsToDouble(Double.doubleToRawLongBits(d) + (d > 0 ? 1 : -1)) : d; }
 }
 //// java/lang/StrictMath
@@ -1107,6 +1134,57 @@ public final class Class<T> implements java.io.Serializable {
     public Class<?> componentType() { return getComponentType(); }
     public Class<? super T> getSuperclass() { int e = super0(num); return e == 0 || isInterface() ? null : (Class<? super T>) of0(e); }
     public T[] getEnumConstants() { return (T[]) values0(num); }
+    private static native int named0(String n);
+    private static native int method0(int c, String n, String params);
+    static native String methodParams0(int k);
+    static native int methodKind0(int k);
+    static native String methodName0(int k);
+    static native int methodClass0(int k);
+    private static native Object make0(int c);
+    static native Object call0(int k, Object o, long[] prims, Object[] refs);
+    private static native long field0(int c, String n);
+    private static native byte[] resource0(String n);
+    long fieldOffset(String n) { long f = field0(num, n); if (f < 0) throw new InternalError(getName() + " has no field " + n); return f & 0xffffffffL; }
+    public static Class<?> forName(String n) throws ClassNotFoundException { int i = named0(n); if (i == 0) throw new ClassNotFoundException(n); return of0(i); }
+    public static Class<?> forName(String n, boolean init, ClassLoader l) throws ClassNotFoundException { return forName(n); }
+    public String descriptorString() { String n = getName(); return isArray() ? n.replace('.', '/') : !isPrimitive() ? "L" + n.replace('.', '/') + ";" : switch (n) { case "boolean" -> "Z"; case "long" -> "J"; default -> String.valueOf(Character.toUpperCase(n.charAt(0))); }; }
+    private int find(String n, Class<?>[] ps) throws NoSuchMethodException {
+        StringBuilder b = new StringBuilder();
+        if (ps != null) for (Class<?> p : ps) b.append(p.descriptorString());
+        int k = method0(num, n, b.toString());
+        if (k < 0) throw new NoSuchMethodException(getName() + "." + n + "(" + b + ")");
+        return k;
+    }
+    static Class<?> numbered(int i) { return of0(i); }
+    public java.lang.reflect.Method getMethod(String n, Class<?>... ps) throws NoSuchMethodException { return AotReflect.method(find(n, ps)); }
+    public java.lang.reflect.Method getDeclaredMethod(String n, Class<?>... ps) throws NoSuchMethodException { return AotReflect.method(find(n, ps)); }
+    public java.lang.reflect.Constructor<T> getConstructor(Class<?>... ps) throws NoSuchMethodException { int k = find("<init>", ps); if (methodClass0(k) != num) throw new NoSuchMethodException(getName()); return (java.lang.reflect.Constructor<T>) AotReflect.constructor(k, this); }
+    public java.lang.reflect.Constructor<T> getDeclaredConstructor(Class<?>... ps) throws NoSuchMethodException { return getConstructor(ps); }
+    Object make() { return make0(num); }
+    public T newInstance() throws InstantiationException, IllegalAccessException { try { return getConstructor().newInstance(); } catch (NoSuchMethodException | java.lang.reflect.InvocationTargetException e) { throw new InstantiationException(getName()); } }
+    public <U> Class<? extends U> asSubclass(Class<U> c) { return (Class<? extends U>) this; }
+    public boolean isAssignableFrom(Class<?> c) { if (c == this) return true; if (isPrimitive() || c.isPrimitive()) return false; return sub0(c.num, num); }
+    private static native boolean sub0(int a, int b);
+    public java.lang.reflect.Constructor<?>[] getConstructors() { java.util.ArrayList<java.lang.reflect.Constructor<?>> l = new java.util.ArrayList<>(); for (int k = 0, n = methods0(); k < n; k++) if (methodClass0(k) == num && methodName0(k).equals("<init>")) l.add(AotReflect.constructor(k, this)); return l.toArray(new java.lang.reflect.Constructor<?>[0]); }
+    private static native int methods0();
+    public Class<?>[] getInterfaces() { return new Class<?>[0]; }
+    static Class<?>[] classes(String d) {
+        java.util.ArrayList<Class<?>> l = new java.util.ArrayList<>();
+        for (int i = 0; i < d.length(); i++) { int b = i; while (d.charAt(i) == '[') i++; if (d.charAt(i) == 'L') i = d.indexOf(';', i); String t = d.substring(b, i + 1); try { l.add(switch (t.charAt(0)) { case 'Z' -> boolean.class; case 'B' -> byte.class; case 'C' -> char.class; case 'S' -> short.class; case 'I' -> int.class; case 'J' -> long.class; case 'F' -> float.class; case 'D' -> double.class; case '[' -> forName(t.replace('/', '.')); default -> forName(t.substring(1, t.length() - 1).replace('/', '.')); }); } catch (ClassNotFoundException e) { l.add(Object.class); } }
+        return l.toArray(new Class<?>[0]);
+    }
+    public boolean isRecord() { return getSuperclass() == (Class) Record.class; }
+    public boolean isAnonymousClass() { return getSimpleName().isEmpty(); }
+    public int getModifiers() { return 1 | ((flags0(num) & 1) != 0 ? 1024 : 0); }
+    public ClassLoader getClassLoader() { return ClassLoader.getSystemClassLoader(); }
+    public Class<?> getEnclosingClass() { String n = getName(); int i = n.lastIndexOf('$'); try { return i < 0 ? null : forName(n.substring(0, i)); } catch (ClassNotFoundException e) { return null; } }
+    public java.security.ProtectionDomain getProtectionDomain() { return null; }
+    public Module getModule() { return Module.unnamed; }
+    public Package getPackage() { return new Package(getPackageName()); }
+    private String path(String n) { return n.startsWith("/") ? n.substring(1) : isArray() || getPackageName().isEmpty() ? n : getPackageName().replace('.', '/') + "/" + n; }
+    static byte[] bytes(String n) { return resource0(n); }
+    public java.io.InputStream getResourceAsStream(String n) { byte[] b = resource0(path(n)); return b == null ? null : new java.io.ByteArrayInputStream(b); }
+    public java.net.URL getResource(String n) { String p = path(n); return resource0(p) == null ? null : new java.net.URL("resource", p); }
     public boolean desiredAssertionStatus() { return false; }
     public int hashCode() { return num; }
     static Object newArray(Class<?> c, int n) { return array0(c.num, n); }
@@ -1122,6 +1200,8 @@ package java.lang;
 public final class LangAccess extends jdk.internal.access.JavaLangAccess {
     public <E extends Enum<E>> E[] getEnumConstantsShared(Class<E> c) { return c.getEnumConstants(); }
     public Object newArray(Class<?> c, int n) { return Class.newArray(c, n); }
+    public long handle(Thread t) { return t.handle(); }
+    public long offset(Class<?> c, String n) { return c.fieldOffset(n); }
     public String uncheckedNewStringNoRepl(byte[] b, java.nio.charset.Charset c) { return new String(b, c); }
     public String join(String prefix, String suffix, String delimiter, String[] e, int n) {
         StringBuilder b = new StringBuilder(prefix);
@@ -1170,21 +1250,65 @@ public final class System {
     public static native void gc();
     static native long heap(int k);
     static native int cpus();
+    static native String cpu();
+    private static native String directory();
     static native void sleep0(long ns);
     private static native void exit0(int c);
     static void flush() { out.flush(); err.flush(); }
-    public static void exit(int c) { flush(); exit0(c); }
+    public static native String programDirectory();
+    public interface Logger {
+        enum Level {
+            ALL(Integer.MIN_VALUE), TRACE(400), DEBUG(500), INFO(800), WARNING(900), ERROR(1000), OFF(Integer.MAX_VALUE);
+            private final int severity;
+            Level(int s) { severity = s; }
+            public final String getName() { return name(); }
+            public final int getSeverity() { return severity; }
+        }
+        String getName();
+        default boolean isLoggable(Level l) { return l.getSeverity() >= 900; }
+        default void log(Level l, String m) { if (isLoggable(l)) err.println(getName() + " " + l + ": " + m); }
+        default void log(Level l, java.util.function.Supplier<String> m) { if (isLoggable(l)) log(l, m.get()); }
+        default void log(Level l, String m, Throwable t) { if (isLoggable(l)) { log(l, m); if (t != null) t.printStackTrace(); } }
+        default void log(Level l, java.util.function.Supplier<String> m, Throwable t) { if (isLoggable(l)) log(l, m.get(), t); }
+        default void log(Level l, String m, Object... a) { if (isLoggable(l)) log(l, m + " " + java.util.Arrays.toString(a)); }
+        default void log(Level l, java.util.ResourceBundle b, String m, Throwable t) { log(l, m, t); }
+        default void log(Level l, java.util.ResourceBundle b, String m, Object... a) { log(l, m, a); }
+    }
+    public static Logger getLogger(String n) { return () -> n; }
+    public static void exit(int c) { Runtime.hooks(); flush(); exit0(c); }
+    private static native String open1(String path);
+    public static void load(String path) { String e = open1(path); if (e != null) throw new UnsatisfiedLinkError(e); }
+    public static void loadLibrary(String n) { load(mapLibraryName(n)); }
+    public static String mapLibraryName(String n) { return "lib" + n + ".so"; }
+    private static java.util.Properties props;
+    public static java.util.Properties getProperties() {
+        if (props == null) {
+            props = new java.util.Properties();
+            String all = getenv("JAVA_OPTIONS");  // such as -Da=b -Dc
+            if (all != null) for (String s : all.trim().split(" ")) if (s.startsWith("-D")) define(s);
+        }
+        return props;
+    }
+    private static void define(String s) { int i = s.indexOf('='); if (i < 0) props.setProperty(s.substring(2), ""); else props.setProperty(s.substring(2, i), s.substring(i + 1)); }
+    public static String setProperty(String k, String v) { return (String) getProperties().setProperty(k, v); }
+    public static String clearProperty(String k) { return (String) getProperties().remove(k); }
+    public static java.util.Map<String, String> getenv() { return java.util.Map.of(); }
     public static String lineSeparator() { return "\n"; }
     public static String getProperty(String k) {
+        String given = getProperties().getProperty(k);
+        if (given != null) return given;
         return switch (k) {
             case "line.separator" -> "\n";
             case "file.separator" -> "/";
             case "path.separator" -> ":";
             case "os.name" -> "Linux";
+            case "os.arch" -> cpu();
+            case "os.version" -> "6";
             case "java.version", "java.specification.version" -> "25";
             case "java.vendor" -> "FTLC";
             case "java.vm.name" -> "FTLC ahead of time";
-            case "user.dir" -> getenv("PWD");
+            case "user.dir" -> directory();
+            case "java.home" -> "/";
             case "user.home" -> getenv("HOME");
             case "user.name" -> getenv("USER");
             case "java.io.tmpdir" -> "/tmp";
@@ -1204,6 +1328,13 @@ public class Runtime {
     public long freeMemory() { return Math.max(0, System.heap(1) - System.heap(2)); }
     public void gc() { System.gc(); }
     public void exit(int c) { System.exit(c); }
+    private static final java.util.ArrayList<Thread> hooks = new java.util.ArrayList<>();
+    public void addShutdownHook(Thread t) { hooks.add(t); }
+    public boolean removeShutdownHook(Thread t) { return hooks.remove(t); }
+    static void hooks() { for (Thread t : hooks) try { t.run(); } catch (Throwable e) {} hooks.clear(); }
+    public Process exec(String[] c) throws java.io.IOException { return new ProcessBuilder(c).start(); }
+    public void loadLibrary(String n) { System.loadLibrary(n); }
+    public void load(String n) { System.load(n); }
 }
 //// java/lang/IO
 package java.lang;
@@ -1275,6 +1406,7 @@ public class InputStreamReader extends Reader {
     private final InputStream in;
     private char low;
     public InputStreamReader(InputStream in) { this.in = in; }
+    public InputStreamReader(InputStream in, String c) { this(in, java.nio.charset.Charset.forName(c)); }
     public InputStreamReader(InputStream in, java.nio.charset.Charset c) { this.in = in; }
     public int read() throws IOException {
         if (low != 0) { char c = low; low = 0; return c; }
@@ -1321,6 +1453,7 @@ public class BufferedReader extends Reader {
 package java.io;
 public class FileInputStream extends InputStream {
     private int fd;
+    public FileInputStream(File f) throws FileNotFoundException { this(f.getPath()); }
     public FileInputStream(String path) throws FileNotFoundException { fd = System.openFile(path, 0); if (fd < 0) throw new FileNotFoundException(path + " (No such file or directory)"); }
     public int read() throws IOException { byte[] b = new byte[1]; return read(b, 0, 1) < 1 ? -1 : b[0] & 0xff; }
     public int read(byte[] b, int off, int n) throws IOException { if (n == 0) return 0; int k = System.readFile(fd, b, off, n); return k <= 0 ? -1 : k; }
@@ -1330,6 +1463,8 @@ public class FileInputStream extends InputStream {
 package java.io;
 public class FileOutputStream extends OutputStream {
     private int fd;
+    public FileOutputStream(File f) throws FileNotFoundException { this(f.getPath(), false); }
+    public FileOutputStream(File f, boolean append) throws FileNotFoundException { this(f.getPath(), append); }
     public FileOutputStream(String path) throws FileNotFoundException { this(path, false); }
     public FileOutputStream(String path, boolean append) throws FileNotFoundException { fd = System.openFile(path, append ? 2 : 1); if (fd < 0) throw new FileNotFoundException(path); }
     public void write(int b) throws IOException { write(new byte[] {(byte) b}, 0, 1); }
@@ -1381,76 +1516,10 @@ public class NumberFormatException extends IllegalArgumentException {
     public NumberFormatException(String s) { super(s); }
     static NumberFormatException forInputString(String s, int r) { return new NumberFormatException("For input string: \"" + s + "\"" + (r == 10 ? "" : " under radix " + r)); }
 }
-//// java/lang/Thread
-package java.lang;
-public class Thread implements Runnable {
-    private static final Thread main = new Thread("main");
-    private final Runnable run;
-    private String name;
-    public Thread() { this(null, "Thread"); }
-    public Thread(String n) { this(null, n); }
-    public Thread(Runnable r) { this(r, "Thread"); }
-    public Thread(Runnable r, String n) { run = r; name = n; }
-    public static Thread currentThread() { return main; }
-    public static void sleep(long ms) throws InterruptedException { System.sleep0(ms * 1000000); }
-    public static void sleep(java.time.Duration d) throws InterruptedException { System.sleep0(d.toNanos()); }
-    public static void yield() {}
-    public static void onSpinWait() {}
-    public static boolean interrupted() { return false; }
-    public boolean isInterrupted() { return false; }
-    public void interrupt() {}
-    public final String getName() { return name; }
-    public final void setName(String n) { name = n; }
-    public long threadId() { return 1; }
-    public long getId() { return 1; }
-    public void run() { if (run != null) run.run(); }
-    public void start() { throw new UnsupportedOperationException("programs compiled ahead of time by FTLC have one thread"); }
-    public final void join() throws InterruptedException {}
-    public final void setDaemon(boolean b) {}
-}
-//// java/lang/ThreadLocal
-package java.lang;
-import java.util.function.Supplier;
-public class ThreadLocal<T> {
-    private T value;
-    private boolean set;
-    private Supplier<? extends T> first;
-    public static <S> ThreadLocal<S> withInitial(Supplier<? extends S> s) { ThreadLocal<S> t = new ThreadLocal<>(); t.first = s; return t; }
-    protected T initialValue() { return first == null ? null : first.get(); }
-    public T get() { if (!set) { value = initialValue(); set = true; } return value; }
-    public void set(T v) { value = v; set = true; }
-    public void remove() { value = null; set = false; }
-}
 //// java/lang/Record
 package java.lang;
 public abstract class Record {
     protected Record() {}
-}
-//// java/util/Locale
-package java.util;
-public final class Locale {
-    public static final Locale ROOT = new Locale("", ""), ENGLISH = new Locale("en", ""), US = new Locale("en", "US"), UK = new Locale("en", "GB");
-    private final String language, country;
-    public Locale(String l, String c) { language = l; country = c; }
-    public static Locale getDefault() { return ROOT; }
-    public String toString() { return country.isEmpty() ? language : language + "_" + country; }
-}
-//// java/nio/charset/Charset
-package java.nio.charset;
-public final class Charset {
-    private static final Charset utf8 = new Charset("UTF-8"), latin = new Charset("ISO-8859-1");
-    private final String name;
-    private Charset(String n) { name = n; }
-    public boolean isLatin() { return this == latin; }
-    public static Charset defaultCharset() { return utf8; }
-    public static Charset forName(String n) { if (n.equalsIgnoreCase("ISO-8859-1")) return latin; if (!n.equalsIgnoreCase("UTF-8")) throw new IllegalArgumentException("only UTF-8 and ISO-8859-1 are here, not " + n); return utf8; }
-    public String name() { return name; }
-    public String toString() { return name; }
-}
-//// java/nio/charset/StandardCharsets
-package java.nio.charset;
-public final class StandardCharsets {
-    public static final Charset UTF_8 = Charset.defaultCharset(), US_ASCII = UTF_8, ISO_8859_1 = Charset.forName("ISO-8859-1");
 }
 //// java/util/DualPivotQuicksort
 package java.util;
@@ -1570,12 +1639,6 @@ public class Random implements java.util.random.RandomGenerator, java.io.Seriali
     public IntStream ints(long n, int a, int b) { return IntStream.generate(() -> nextInt(a, b)).limit(n); }
     public DoubleStream doubles(long n) { return DoubleStream.generate(this::nextDouble).limit(n); }
 }
-//// java/util/concurrent/ThreadLocalRandom
-package java.util.concurrent;
-public class ThreadLocalRandom extends java.util.Random {
-    private static final ThreadLocalRandom one = new ThreadLocalRandom();
-    public static ThreadLocalRandom current() { return one; }
-}
 //// java/util/concurrent/atomic/AtomicInteger
 package java.util.concurrent.atomic;
 import java.util.function.*;
@@ -1594,9 +1657,9 @@ public class AtomicInteger extends Number {
     public final int incrementAndGet() { return ++value; }
     public final int decrementAndGet() { return --value; }
     public final int addAndGet(int d) { return value += d; }
-    public final int updateAndGet(IntUnaryOperator f) { return value = f.applyAsInt(value); }
-    public final int getAndUpdate(IntUnaryOperator f) { int o = value; value = f.applyAsInt(o); return o; }
-    public final int accumulateAndGet(int x, IntBinaryOperator f) { return value = f.applyAsInt(value, x); }
+    public final int updateAndGet(IntUnaryOperator f) { for (;;) { int o = value, n = f.applyAsInt(o); if (compareAndSet(o, n)) return n; } }
+    public final int getAndUpdate(IntUnaryOperator f) { for (;;) { int o = value; if (compareAndSet(o, f.applyAsInt(o))) return o; } }
+    public final int accumulateAndGet(int x, IntBinaryOperator f) { for (;;) { int o = value, n = f.applyAsInt(o, x); if (compareAndSet(o, n)) return n; } }
     public String toString() { return String.valueOf(value); }
     public int intValue() { return (int) value; }
     public long longValue() { return value; }
@@ -1621,9 +1684,9 @@ public class AtomicLong extends Number {
     public final long incrementAndGet() { return ++value; }
     public final long decrementAndGet() { return --value; }
     public final long addAndGet(long d) { return value += d; }
-    public final long updateAndGet(LongUnaryOperator f) { return value = f.applyAsLong(value); }
-    public final long getAndUpdate(LongUnaryOperator f) { long o = value; value = f.applyAsLong(o); return o; }
-    public final long accumulateAndGet(long x, LongBinaryOperator f) { return value = f.applyAsLong(value, x); }
+    public final long updateAndGet(LongUnaryOperator f) { for (;;) { long o = value, n = f.applyAsLong(o); if (compareAndSet(o, n)) return n; } }
+    public final long getAndUpdate(LongUnaryOperator f) { for (;;) { long o = value; if (compareAndSet(o, f.applyAsLong(o))) return o; } }
+    public final long accumulateAndGet(long x, LongBinaryOperator f) { for (;;) { long o = value, n = f.applyAsLong(o, x); if (compareAndSet(o, n)) return n; } }
     public String toString() { return String.valueOf(value); }
     public int intValue() { return (int) value; }
     public long longValue() { return value; }
@@ -1653,29 +1716,9 @@ public class AtomicReference<V> {
     public final void set(V v) { value = v; }
     public final V getAndSet(V v) { V o = value; value = v; return o; }
     public final boolean compareAndSet(V a, V b) { if (value != a) return false; value = b; return true; }
-    public final V updateAndGet(UnaryOperator<V> f) { return value = f.apply(value); }
-    public final V getAndUpdate(UnaryOperator<V> f) { V o = value; value = f.apply(o); return o; }
+    public final V updateAndGet(UnaryOperator<V> f) { for (;;) { V o = value, n = f.apply(o); if (compareAndSet(o, n)) return n; } }
+    public final V getAndUpdate(UnaryOperator<V> f) { for (;;) { V o = value; if (compareAndSet(o, f.apply(o))) return o; } }
     public String toString() { return String.valueOf(value); }
-}
-//// java/util/concurrent/ConcurrentHashMap
-package java.util.concurrent;
-public class ConcurrentHashMap<K, V> extends java.util.HashMap<K, V> implements ConcurrentMap<K, V> {
-    public ConcurrentHashMap() {}
-    public ConcurrentHashMap(int n) { super(n); }
-    public ConcurrentHashMap(int n, float f) { super(n, f); }
-    public ConcurrentHashMap(int n, float f, int threads) { super(n, f); }
-    public ConcurrentHashMap(java.util.Map<? extends K, ? extends V> m) { super(m); }
-    public V getOrDefault(Object k, V d) { return super.getOrDefault(k, d); }
-    public V putIfAbsent(K k, V v) { return super.putIfAbsent(k, v); }
-    public boolean remove(Object k, Object v) { return super.remove(k, v); }
-    public boolean replace(K k, V a, V b) { return super.replace(k, a, b); }
-    public V replace(K k, V v) { return super.replace(k, v); }
-    public V computeIfAbsent(K k, java.util.function.Function<? super K, ? extends V> f) { return super.computeIfAbsent(k, f); }
-    public V computeIfPresent(K k, java.util.function.BiFunction<? super K, ? super V, ? extends V> f) { return super.computeIfPresent(k, f); }
-    public V compute(K k, java.util.function.BiFunction<? super K, ? super V, ? extends V> f) { return super.compute(k, f); }
-    public V merge(K k, V v, java.util.function.BiFunction<? super V, ? super V, ? extends V> f) { return super.merge(k, v, f); }
-    public void forEach(java.util.function.BiConsumer<? super K, ? super V> f) { super.forEach(f); }
-    public void replaceAll(java.util.function.BiFunction<? super K, ? super V, ? extends V> f) { super.replaceAll(f); }
 }
 //// patch java/util/HashMap
 static Class<?> comparableClassFor(Object x) { return x instanceof Comparable ? x.getClass() : null; }
@@ -1815,6 +1858,12 @@ package jdk.internal.access;
 public abstract class JavaLangAccess {
     public abstract <E extends Enum<E>> E[] getEnumConstantsShared(Class<E> c);
     public abstract Object newArray(Class<?> c, int n);
+    public abstract long handle(Thread t);
+    public int countPositives(byte[] b, int off, int n) { for (int i = 0; i < n; i++) if (b[off + i] < 0) return i; return n; }
+    public int uncheckedCountPositives(byte[] b, int off, int n) { return countPositives(b, off, n); }
+    public int decodeASCII(byte[] b, int off, char[] d, int at, int n) { int k = countPositives(b, off, n); for (int i = 0; i < k; i++) d[at + i] = (char) b[off + i]; return k; }
+    public void uncheckedInflateBytesToChars(byte[] b, int off, char[] d, int at, int n) { for (int i = 0; i < n; i++) d[at + i] = (char) (b[off + i] & 0xff); }
+    public abstract long offset(Class<?> c, String field);
     public abstract String uncheckedNewStringNoRepl(byte[] b, java.nio.charset.Charset c);
     public abstract String join(String prefix, String suffix, String delimiter, String[] e, int n);
 }
@@ -1886,6 +1935,73 @@ public final class Unsafe {
     public void putIntUnaligned(Object o, long at, int v) { putInt(o, at, v); }
     public long getLongUnaligned(Object o, long at) { return getLong(o, at); }
     public void putLongUnaligned(Object o, long at, long v) { putLong(o, at, v); }
+    public native boolean casInt(Object o, long at, int a, int b);
+    public native boolean casLong(Object o, long at, long a, long b);
+    public native boolean casRef(Object o, long at, Object a, Object b);
+    public native Object getRef(Object o, long at);
+    public native void putRef(Object o, long at, Object v);
+    public native long allocateMemory(long n);
+    public native void freeMemory(long p);
+    native void copy0(Object a, long i, Object b, long j, long n);
+    public void copyMemory(Object a, long i, Object b, long j, long n) { copy0(a, i, b, j, n); }
+    public void copyMemory(long a, long b, long n) { copy0(null, a, null, b, n); }
+    public long objectFieldOffset(Class<?> c, String n) { return jdk.internal.access.SharedSecrets.getJavaLangAccess().offset(c, n); }
+    public int arrayBaseOffset(Class<?> c) { return 16; }
+    public int arrayIndexScale(Class<?> c) { return c == boolean[].class || c == byte[].class ? 1 : c == short[].class || c == char[].class ? 2 : c == int[].class || c == float[].class ? 4 : 8; }
+    public void park(boolean abs, long ns) {}
+    public boolean compareAndSetInt(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
+    public boolean weakCompareAndSetIntPlain(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
+    public boolean weakCompareAndSetIntAcquire(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
+    public boolean weakCompareAndSetIntRelease(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
+    public boolean weakCompareAndSetInt(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
+    public int compareAndExchangeInt(Object o, long at, int a, int b) { int v = getInt(o, at); if (v == a) putInt(o, at, b); return v; }
+    public int getIntVolatile(Object o, long at) { return getInt(o, at); }
+    public int getIntAcquire(Object o, long at) { return getInt(o, at); }
+    public int getIntOpaque(Object o, long at) { return getInt(o, at); }
+    public void putIntVolatile(Object o, long at, int v) { putInt(o, at, v); }
+    public void putIntRelease(Object o, long at, int v) { putInt(o, at, v); }
+    public void putIntOpaque(Object o, long at, int v) { putInt(o, at, v); }
+    public int getAndSetInt(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, v); return w; }
+    public int getAndAddInt(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w + v); return w; }
+    public int getAndAddIntRelease(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w + v); return w; }
+    public int getAndBitwiseAndInt(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w & v); return w; }
+    public int getAndBitwiseOrInt(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w | v); return w; }
+    public int getAndBitwiseAndIntRelease(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w & v); return w; }
+    public int getAndBitwiseOrIntRelease(Object o, long at, int v) { int w = getInt(o, at); putInt(o, at, w | v); return w; }
+    public boolean compareAndSetLong(Object o, long at, long a, long b) { return casLong(o, at, a, b); }
+    public boolean weakCompareAndSetLongPlain(Object o, long at, long a, long b) { return casLong(o, at, a, b); }
+    public boolean weakCompareAndSetLongAcquire(Object o, long at, long a, long b) { return casLong(o, at, a, b); }
+    public boolean weakCompareAndSetLongRelease(Object o, long at, long a, long b) { return casLong(o, at, a, b); }
+    public boolean weakCompareAndSetLong(Object o, long at, long a, long b) { return casLong(o, at, a, b); }
+    public long compareAndExchangeLong(Object o, long at, long a, long b) { long v = getLong(o, at); if (v == a) putLong(o, at, b); return v; }
+    public long getLongVolatile(Object o, long at) { return getLong(o, at); }
+    public long getLongAcquire(Object o, long at) { return getLong(o, at); }
+    public long getLongOpaque(Object o, long at) { return getLong(o, at); }
+    public void putLongVolatile(Object o, long at, long v) { putLong(o, at, v); }
+    public void putLongRelease(Object o, long at, long v) { putLong(o, at, v); }
+    public void putLongOpaque(Object o, long at, long v) { putLong(o, at, v); }
+    public long getAndSetLong(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, v); return w; }
+    public long getAndAddLong(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w + v); return w; }
+    public long getAndAddLongRelease(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w + v); return w; }
+    public long getAndBitwiseAndLong(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w & v); return w; }
+    public long getAndBitwiseOrLong(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w | v); return w; }
+    public long getAndBitwiseAndLongRelease(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w & v); return w; }
+    public long getAndBitwiseOrLongRelease(Object o, long at, long v) { long w = getLong(o, at); putLong(o, at, w | v); return w; }
+    public boolean compareAndSetReference(Object o, long at, Object a, Object b) { return casRef(o, at, a, b); }
+    public boolean weakCompareAndSetReferencePlain(Object o, long at, Object a, Object b) { return casRef(o, at, a, b); }
+    public boolean weakCompareAndSetReferenceAcquire(Object o, long at, Object a, Object b) { return casRef(o, at, a, b); }
+    public boolean weakCompareAndSetReferenceRelease(Object o, long at, Object a, Object b) { return casRef(o, at, a, b); }
+    public boolean weakCompareAndSetReference(Object o, long at, Object a, Object b) { return casRef(o, at, a, b); }
+    public Object compareAndExchangeReference(Object o, long at, Object a, Object b) { Object v = getRef(o, at); if (v == a) putRef(o, at, b); return v; }
+    public Object getReferenceVolatile(Object o, long at) { return getRef(o, at); }
+    public Object getReferenceAcquire(Object o, long at) { return getRef(o, at); }
+    public Object getReferenceOpaque(Object o, long at) { return getRef(o, at); }
+    public void putReferenceVolatile(Object o, long at, Object v) { putRef(o, at, v); }
+    public void putReferenceRelease(Object o, long at, Object v) { putRef(o, at, v); }
+    public void putReferenceOpaque(Object o, long at, Object v) { putRef(o, at, v); }
+    public Object getAndSetReference(Object o, long at, Object v) { Object w = getRef(o, at); putRef(o, at, v); return w; }
+    public Object getReference(Object o, long at) { return getRef(o, at); }
+    public void putReference(Object o, long at, Object v) { putRef(o, at, v); }
     public boolean isBigEndian() { return false; }
     public void storeFence() {}
     public void fullFence() {}
@@ -1907,6 +2023,9 @@ public abstract class ForkJoinTask<V> {
     public static int getSurplusQueuedTaskCount() { return 4; }
     public static boolean inForkJoinPool() { return false; }
     public static ForkJoinPool getPool() { return ForkJoinPool.commonPool(); }
+    private volatile int tag;
+    public final short getForkJoinTaskTag() { return (short) tag; }
+    public final boolean compareAndSetForkJoinTaskTag(short a, short b) { if (tag != a) return false; tag = b; return true; }
 }
 //// java/util/concurrent/RecursiveTask
 package java.util.concurrent;
@@ -1927,7 +2046,13 @@ public abstract class RecursiveAction extends ForkJoinTask<Void> {
 }
 //// java/util/concurrent/ForkJoinPool
 package java.util.concurrent;
-public class ForkJoinPool {
+public class ForkJoinPool implements Executor {
+    static void helpAsyncBlocker(Executor e, ManagedBlocker b) {}
+    static boolean helpQuiesce(ForkJoinPool p, long n, boolean i) { return true; }
+    public void execute(Runnable r) { Thread t = new Thread(r); t.setDaemon(true); t.start(); }
+    public interface ManagedBlocker { boolean block() throws InterruptedException; boolean isReleasable(); }
+    public static void managedBlock(ManagedBlocker b) throws InterruptedException { while (!b.isReleasable() && !b.block()) ; }
+    public static ForkJoinPool asyncCommonPool() { return one; }
     private static final ForkJoinPool one = new ForkJoinPool();
     public ForkJoinPool() {}
     public ForkJoinPool(int n) {}
@@ -1936,6 +2061,1785 @@ public class ForkJoinPool {
     public int getParallelism() { return 1; }
     public <T> T invoke(ForkJoinTask<T> t) { return t.invoke(); }
 }
+//// java/lang/Thread
+package java.lang;
+import java.util.HashMap;
+public class Thread implements Runnable {
+    private static Thread main;
+    private static int count;
+    private static UncaughtExceptionHandler handler;
+    private final Runnable run;
+    private String name;
+    private long handle;
+    private final long id = ++count;
+    private boolean daemon, started, ended;
+    private int priority = NORM_PRIORITY;
+    private UncaughtExceptionHandler own;
+    HashMap<ThreadLocal<?>, Object> locals;
+    private ThreadGroup group = ThreadGroup.main;
+    public static final int MIN_PRIORITY = 1, NORM_PRIORITY = 5, MAX_PRIORITY = 10;
+    public enum State { NEW, RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, TERMINATED }
+    @FunctionalInterface public interface UncaughtExceptionHandler { void uncaughtException(Thread t, Throwable e); }
+    private native void start0();
+    private static native Thread current0();
+    private static native void main0(Thread t);
+    private static native boolean interrupted0(boolean clear);
+    private static native void interrupt0(long handle);
+    private static native void yield0();
+    private static native void exits(int n);
+    private static native int running();
+    public static native boolean holdsLock(Object o);
+    public Thread() { this(null, null, null); }
+    public Thread(String n) { this(null, null, n); }
+    public Thread(Runnable r) { this(null, r, null); }
+    public Thread(Runnable r, String n) { this(null, r, n); }
+    public Thread(ThreadGroup g, String n) { this(g, null, n); }
+    public Thread(ThreadGroup g, Runnable r) { this(g, r, null); }
+    public Thread(ThreadGroup g, Runnable r, String n) { run = r; name = n == null ? "Thread-" + id : n; Thread c = current0(); daemon = c != null && c.daemon; if (g != null) group = g; }
+    public Thread(ThreadGroup g, Runnable r, String n, long stack) { this(g, r, n); }
+    public Thread(ThreadGroup g, Runnable r, String n, long stack, boolean inherit) { this(g, r, n); }
+    public static Thread currentThread() {
+        Thread t = current0();
+        if (t == null) { t = main = new Thread((ThreadGroup) null, null, "main"); t.started = true; main0(t); }
+        return t;
+    }
+    static void entry(Thread t) {
+        try { t.run(); }
+        catch (Throwable e) { t.getUncaughtExceptionHandler().uncaughtException(t, e); }
+        synchronized (t) { t.ended = true; t.locals = null; t.notifyAll(); }
+        if (!t.daemon) exits(-1);
+    }
+    static void finish() { while (running() > 0) try { sleep(5); } catch (InterruptedException e) {} Runtime.hooks(); }
+    public void start() {
+        currentThread();
+        synchronized (this) { if (started) throw new IllegalThreadStateException(); started = true; }
+        if (!daemon) exits(1);
+        start0();
+    }
+    public static void sleep(long ms) throws InterruptedException { System.sleep0(ms * 1000000); if (interrupted0(true)) throw new InterruptedException("sleep interrupted"); }
+    public static void sleep(long ms, int ns) throws InterruptedException { sleep(ms); }
+    public static void sleep(java.time.Duration d) throws InterruptedException { sleep(d.toMillis()); }
+    public static void yield() { yield0(); }
+    public static void onSpinWait() { yield0(); }
+    public static boolean interrupted() { return interrupted0(true); }
+    public boolean isInterrupted() { return this == current0() && interrupted0(false); }
+    public void interrupt() { if (handle != 0 && !ended) interrupt0(handle); }
+    long handle() { return ended ? 0 : handle; }
+    public final boolean isAlive() { return started && !ended; }
+    public State getState() { return !started ? State.NEW : ended ? State.TERMINATED : State.RUNNABLE; }
+    public final String getName() { return name; }
+    public final void setName(String n) { name = n; }
+    public final long threadId() { return id; }
+    public long getId() { return id; }
+    public void run() { if (run != null) run.run(); }
+    public final void join() throws InterruptedException { join(0); }
+    public final synchronized void join(long ms) throws InterruptedException { if (ms > 0) { if (isAlive()) wait(ms); } else while (isAlive()) wait(); }
+    public final boolean isDaemon() { return daemon; }
+    public final void setDaemon(boolean b) { daemon = b; }
+    public final int getPriority() { return priority; }
+    public final void setPriority(int p) { priority = p; }
+    public final boolean isVirtual() { return false; }
+    public final ThreadGroup getThreadGroup() { return group; }
+    public ClassLoader getContextClassLoader() { return ClassLoader.getSystemClassLoader(); }
+    public void setContextClassLoader(ClassLoader l) {}
+    public StackTraceElement[] getStackTrace() { return new StackTraceElement[0]; }
+    public static void dumpStack() {}
+    public UncaughtExceptionHandler getUncaughtExceptionHandler() { return own != null ? own : handler != null ? handler : (t, e) -> { System.err.print("Exception in thread \"" + t.getName() + "\" "); e.printStackTrace(); }; }
+    public void setUncaughtExceptionHandler(UncaughtExceptionHandler h) { own = h; }
+    public static UncaughtExceptionHandler getDefaultUncaughtExceptionHandler() { return handler; }
+    public static void setDefaultUncaughtExceptionHandler(UncaughtExceptionHandler h) { handler = h; }
+    public String toString() { return "Thread[#" + id + "," + name + "," + priority + "," + group.getName() + "]"; }
+}
+//// java/lang/ThreadGroup
+package java.lang;
+public class ThreadGroup {
+    static final ThreadGroup main = new ThreadGroup("main");
+    private final String name;
+    public ThreadGroup(String n) { name = n; }
+    public ThreadGroup(ThreadGroup p, String n) { name = n; }
+    public final String getName() { return name; }
+    public final ThreadGroup getParent() { return null; }
+}
+//// java/lang/ThreadLocal
+package java.lang;
+import java.util.function.Supplier;
+public class ThreadLocal<T> {
+    private Supplier<? extends T> first;
+    public static <S> ThreadLocal<S> withInitial(Supplier<? extends S> s) { ThreadLocal<S> t = new ThreadLocal<>(); t.first = s; return t; }
+    protected T initialValue() { return first == null ? null : first.get(); }
+    private java.util.HashMap<ThreadLocal<?>, Object> map() { Thread t = Thread.currentThread(); if (t.locals == null) t.locals = new java.util.HashMap<>(); return t.locals; }
+    public T get() { var m = map(); Object v = m.get(this); if (v == null && !m.containsKey(this)) m.put(this, v = initialValue()); return (T) v; }
+    public void set(T v) { map().put(this, v); }
+    public void remove() { map().remove(this); }
+}
+//// java/lang/InheritableThreadLocal
+package java.lang;
+public class InheritableThreadLocal<T> extends ThreadLocal<T> {}
 //// java/util/concurrent/ForkJoinWorkerThread
 package java.util.concurrent;
-public class ForkJoinWorkerThread extends Thread { public ForkJoinPool getPool() { return ForkJoinPool.commonPool(); } }
+public class ForkJoinWorkerThread extends Thread { final ForkJoinPool pool = ForkJoinPool.commonPool(); public ForkJoinPool getPool() { return ForkJoinPool.commonPool(); } }
+//// java/util/concurrent/locks/LockSupport
+package java.util.concurrent.locks;
+public class LockSupport {
+    private static native void park0(long ns);
+    private static native void unpark0(long handle);
+    public static void unpark(Thread t) { if (t != null) { long h = jdk.internal.access.SharedSecrets.getJavaLangAccess().handle(t); if (h != 0) unpark0(h); } }
+    public static void park() { park0(-1); }
+    public static void park(Object o) { park0(-1); }
+    public static void parkNanos(long ns) { if (ns > 0) park0(ns); }
+    public static void parkNanos(Object o, long ns) { if (ns > 0) park0(ns); }
+    public static void parkUntil(long t) { parkNanos((t - System.currentTimeMillis()) * 1000000); }
+    public static void parkUntil(Object o, long t) { parkUntil(t); }
+    public static void setCurrentBlocker(Object o) {}
+    public static Object getBlocker(Thread t) { return null; }
+}
+//// java/lang/ref/Reference
+package java.lang.ref;
+public abstract class Reference<T> {
+    T referent;
+    ReferenceQueue<? super T> queue;
+    Reference next;
+    static native Reference pending();
+    Reference(T r, ReferenceQueue<? super T> q) { referent = r; queue = q; }
+    public T get() { return referent; }
+    public final boolean refersTo(T o) { return referent == o; }
+    public void clear() { referent = null; }
+    public boolean enqueue() { ReferenceQueue<? super T> q = queue; referent = null; if (q == null) return false; queue = null; q.put(this); return true; }
+    public boolean isEnqueued() { return queue == null; }
+    public static void reachabilityFence(Object o) {}
+}
+//// java/lang/ref/WeakReference
+package java.lang.ref;
+public class WeakReference<T> extends Reference<T> {
+    
+    public WeakReference(T r) { super(r, null);  }
+    public WeakReference(T r, ReferenceQueue<? super T> q) { super(r, q);  }
+    
+}
+//// java/lang/ref/SoftReference
+package java.lang.ref;
+public class SoftReference<T> extends Reference<T> {
+    private T kept;
+    public SoftReference(T r) { super(r, null); kept = r; }
+    public SoftReference(T r, ReferenceQueue<? super T> q) { super(r, q); kept = r; }
+    public void clear() { kept = null; super.clear(); }
+}
+//// java/lang/ref/PhantomReference
+package java.lang.ref;
+public class PhantomReference<T> extends Reference<T> {
+    public PhantomReference(T r, ReferenceQueue<? super T> q) { super(r, q); }
+    public T get() { return null; }
+}
+//// java/lang/ref/ReferenceQueue
+package java.lang.ref;
+public class ReferenceQueue<T> {
+    private final java.util.ArrayDeque<Reference<? extends T>> all = new java.util.ArrayDeque<>();
+    synchronized void put(Reference r) { all.add(r); notifyAll(); }
+    private static void sort() { for (Reference r = Reference.pending(), n; r != null; r = n) { n = r.next; r.next = null; r.enqueue(); } }
+    public synchronized Reference<? extends T> poll() { sort(); return all.poll(); }
+    public Reference<? extends T> remove() throws InterruptedException { return remove(0); }
+    public Reference<? extends T> remove(long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        for (;;) { Reference<? extends T> r = poll(); if (r != null) return r; if (ms > 0 && System.currentTimeMillis() >= end) return null; Thread.sleep(50); }
+    }
+}
+//// java/lang/ref/Cleaner
+package java.lang.ref;
+public final class Cleaner {
+    public static Cleaner create() { return new Cleaner(); }
+    public Cleanable register(Object o, Runnable r) { return () -> r.run(); }
+    public interface Cleanable { void clean(); }
+}
+//// java/lang/invoke/VarHandle
+package java.lang.invoke;
+import jdk.internal.misc.Unsafe;
+public class VarHandle {
+    private static final Unsafe U = Unsafe.getUnsafe();
+    final long at;
+    final Class<?> type, array;
+    VarHandle(long at, Class<?> type, Class<?> array) { this.at = at; this.type = type; this.array = array; }
+    private Object box(Object o, long p) { return type == int.class ? (Object) U.getInt(o, p) : type == long.class ? (Object) U.getLong(o, p) : type == boolean.class ? (Object) U.getBoolean(o, p) : type == byte.class ? (Object) U.getByte(o, p) : U.getRef(o, p); }
+    private long spot(Object a, int i) { if (i < 0 || i >= java.lang.reflect.Array.getLength(a)) throw new ArrayIndexOutOfBoundsException(i); return 16 + (long) i * U.arrayIndexScale(array); }
+    public static void fullFence() {}
+    public static void acquireFence() {}
+    public static void releaseFence() {}
+    public static void loadLoadFence() {}
+    public static void storeStoreFence() {}
+    public Object get(Object o) { return box(java.util.Objects.requireNonNull(o), at); }
+    public Object get(Object a, int i) { return box(a, spot(a, i)); }
+    public Object getVolatile(Object o) { return box(java.util.Objects.requireNonNull(o), at); }
+    public Object getVolatile(Object a, int i) { return box(a, spot(a, i)); }
+    public Object getAcquire(Object o) { return box(java.util.Objects.requireNonNull(o), at); }
+    public Object getAcquire(Object a, int i) { return box(a, spot(a, i)); }
+    public Object getOpaque(Object o) { return box(java.util.Objects.requireNonNull(o), at); }
+    public Object getOpaque(Object a, int i) { return box(a, spot(a, i)); }
+    public void set(Object o, Object v) { U.putRef(o, at, v); }
+    public void set(Object a, int i, Object v) { U.putRef(a, spot(a, i), v); }
+    public void setVolatile(Object o, Object v) { U.putRef(o, at, v); }
+    public void setVolatile(Object a, int i, Object v) { U.putRef(a, spot(a, i), v); }
+    public void setRelease(Object o, Object v) { U.putRef(o, at, v); }
+    public void setRelease(Object a, int i, Object v) { U.putRef(a, spot(a, i), v); }
+    public void setOpaque(Object o, Object v) { U.putRef(o, at, v); }
+    public void setOpaque(Object a, int i, Object v) { U.putRef(a, spot(a, i), v); }
+    public boolean compareAndSet(Object o, Object a, Object b) { return U.casRef(o, at, a, b); }
+    public boolean compareAndSet(Object x, int i, Object a, Object b) { return U.casRef(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSet(Object o, Object a, Object b) { return U.casRef(o, at, a, b); }
+    public boolean weakCompareAndSet(Object x, int i, Object a, Object b) { return U.casRef(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetPlain(Object o, Object a, Object b) { return U.casRef(o, at, a, b); }
+    public boolean weakCompareAndSetPlain(Object x, int i, Object a, Object b) { return U.casRef(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetAcquire(Object o, Object a, Object b) { return U.casRef(o, at, a, b); }
+    public boolean weakCompareAndSetAcquire(Object x, int i, Object a, Object b) { return U.casRef(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetRelease(Object o, Object a, Object b) { return U.casRef(o, at, a, b); }
+    public boolean weakCompareAndSetRelease(Object x, int i, Object a, Object b) { return U.casRef(x, spot(x, i), a, b); }
+    public Object getAndSet(Object o, Object v) { Object w = U.getRef(o, at); U.putRef(o, at, v); return w; }
+    public Object getAndSetAcquire(Object o, Object v) { return getAndSet(o, v); }
+    public Object getAndSetRelease(Object o, Object v) { return getAndSet(o, v); }
+    public Object getAndSet(Object a, int i, Object v) { long p = spot(a, i); Object w = U.getRef(a, p); U.putRef(a, p, v); return w; }
+    public Object compareAndExchange(Object o, Object a, Object b) { Object w = U.getRef(o, at); if (w == a) U.putRef(o, at, b); return w; }
+    public void set(Object o, int v) { if (type == long.class) U.putLong(o, at, v); else U.putInt(o, at, v); }
+    public void set(Object a, int i, int v) { U.putInt(a, spot(a, i), v); }
+    public void setVolatile(Object o, int v) { if (type == long.class) U.putLong(o, at, v); else U.putInt(o, at, v); }
+    public void setVolatile(Object a, int i, int v) { U.putInt(a, spot(a, i), v); }
+    public void setRelease(Object o, int v) { if (type == long.class) U.putLong(o, at, v); else U.putInt(o, at, v); }
+    public void setRelease(Object a, int i, int v) { U.putInt(a, spot(a, i), v); }
+    public void setOpaque(Object o, int v) { if (type == long.class) U.putLong(o, at, v); else U.putInt(o, at, v); }
+    public void setOpaque(Object a, int i, int v) { U.putInt(a, spot(a, i), v); }
+    public boolean compareAndSet(Object o, int a, int b) { if (type == long.class) return U.casLong(o, at, a, b); return U.casInt(o, at, a, b); }
+    public boolean compareAndSet(Object x, int i, int a, int b) { return U.casInt(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSet(Object o, int a, int b) { if (type == long.class) return U.casLong(o, at, a, b); return U.casInt(o, at, a, b); }
+    public boolean weakCompareAndSet(Object x, int i, int a, int b) { return U.casInt(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetPlain(Object o, int a, int b) { if (type == long.class) return U.casLong(o, at, a, b); return U.casInt(o, at, a, b); }
+    public boolean weakCompareAndSetPlain(Object x, int i, int a, int b) { return U.casInt(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetAcquire(Object o, int a, int b) { if (type == long.class) return U.casLong(o, at, a, b); return U.casInt(o, at, a, b); }
+    public boolean weakCompareAndSetAcquire(Object x, int i, int a, int b) { return U.casInt(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetRelease(Object o, int a, int b) { if (type == long.class) return U.casLong(o, at, a, b); return U.casInt(o, at, a, b); }
+    public boolean weakCompareAndSetRelease(Object x, int i, int a, int b) { return U.casInt(x, spot(x, i), a, b); }
+    public int getAndSet(Object o, int v) { int w = U.getInt(o, at); U.putInt(o, at, v); return w; }
+    public int getAndSetAcquire(Object o, int v) { return getAndSet(o, v); }
+    public int getAndSetRelease(Object o, int v) { return getAndSet(o, v); }
+    public int getAndSet(Object a, int i, int v) { long p = spot(a, i); int w = U.getInt(a, p); U.putInt(a, p, v); return w; }
+    public int compareAndExchange(Object o, int a, int b) { int w = U.getInt(o, at); if (w == a) U.putInt(o, at, b); return w; }
+    public int getAndAdd(Object o, int v) { int w = U.getInt(o, at); U.putInt(o, at, w + v); return w; }
+    public int getAndBitwiseOr(Object o, int v) { int w = U.getInt(o, at); U.putInt(o, at, w | v); return w; }
+    public int getAndBitwiseAnd(Object o, int v) { int w = U.getInt(o, at); U.putInt(o, at, w & v); return w; }
+    public void set(Object o, long v) { U.putLong(o, at, v); }
+    public void set(Object a, int i, long v) { U.putLong(a, spot(a, i), v); }
+    public void setVolatile(Object o, long v) { U.putLong(o, at, v); }
+    public void setVolatile(Object a, int i, long v) { U.putLong(a, spot(a, i), v); }
+    public void setRelease(Object o, long v) { U.putLong(o, at, v); }
+    public void setRelease(Object a, int i, long v) { U.putLong(a, spot(a, i), v); }
+    public void setOpaque(Object o, long v) { U.putLong(o, at, v); }
+    public void setOpaque(Object a, int i, long v) { U.putLong(a, spot(a, i), v); }
+    public boolean compareAndSet(Object o, long a, long b) { return U.casLong(o, at, a, b); }
+    public boolean compareAndSet(Object x, int i, long a, long b) { return U.casLong(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSet(Object o, long a, long b) { return U.casLong(o, at, a, b); }
+    public boolean weakCompareAndSet(Object x, int i, long a, long b) { return U.casLong(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetPlain(Object o, long a, long b) { return U.casLong(o, at, a, b); }
+    public boolean weakCompareAndSetPlain(Object x, int i, long a, long b) { return U.casLong(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetAcquire(Object o, long a, long b) { return U.casLong(o, at, a, b); }
+    public boolean weakCompareAndSetAcquire(Object x, int i, long a, long b) { return U.casLong(x, spot(x, i), a, b); }
+    public boolean weakCompareAndSetRelease(Object o, long a, long b) { return U.casLong(o, at, a, b); }
+    public boolean weakCompareAndSetRelease(Object x, int i, long a, long b) { return U.casLong(x, spot(x, i), a, b); }
+    public long getAndSet(Object o, long v) { long w = U.getLong(o, at); U.putLong(o, at, v); return w; }
+    public long getAndSetAcquire(Object o, long v) { return getAndSet(o, v); }
+    public long getAndSetRelease(Object o, long v) { return getAndSet(o, v); }
+    public long getAndSet(Object a, int i, long v) { long p = spot(a, i); long w = U.getLong(a, p); U.putLong(a, p, v); return w; }
+    public long compareAndExchange(Object o, long a, long b) { long w = U.getLong(o, at); if (w == a) U.putLong(o, at, b); return w; }
+    public long getAndAdd(Object o, long v) { long w = U.getLong(o, at); U.putLong(o, at, w + v); return w; }
+    public long getAndBitwiseOr(Object o, long v) { long w = U.getLong(o, at); U.putLong(o, at, w | v); return w; }
+    public long getAndBitwiseAnd(Object o, long v) { long w = U.getLong(o, at); U.putLong(o, at, w & v); return w; }
+    public void set(Object o, boolean v) { U.putBoolean(o, at, v); }
+    public void set(Object a, int i, boolean v) { U.putBoolean(a, spot(a, i), v); }
+    public void setVolatile(Object o, boolean v) { U.putBoolean(o, at, v); }
+    public void setVolatile(Object a, int i, boolean v) { U.putBoolean(a, spot(a, i), v); }
+    public void setRelease(Object o, boolean v) { U.putBoolean(o, at, v); }
+    public void setRelease(Object a, int i, boolean v) { U.putBoolean(a, spot(a, i), v); }
+    public void setOpaque(Object o, boolean v) { U.putBoolean(o, at, v); }
+    public void setOpaque(Object a, int i, boolean v) { U.putBoolean(a, spot(a, i), v); }
+    public boolean compareAndSet(Object o, boolean a, boolean b) { if (U.getBoolean(o, at) != a) return false; U.putBoolean(o, at, b); return true; }
+    public boolean weakCompareAndSet(Object o, boolean a, boolean b) { if (U.getBoolean(o, at) != a) return false; U.putBoolean(o, at, b); return true; }
+    public boolean weakCompareAndSetPlain(Object o, boolean a, boolean b) { if (U.getBoolean(o, at) != a) return false; U.putBoolean(o, at, b); return true; }
+    public boolean weakCompareAndSetAcquire(Object o, boolean a, boolean b) { if (U.getBoolean(o, at) != a) return false; U.putBoolean(o, at, b); return true; }
+    public boolean weakCompareAndSetRelease(Object o, boolean a, boolean b) { if (U.getBoolean(o, at) != a) return false; U.putBoolean(o, at, b); return true; }
+    public boolean getAndSet(Object o, boolean v) { boolean w = U.getBoolean(o, at); U.putBoolean(o, at, v); return w; }
+    public boolean getAndSetAcquire(Object o, boolean v) { return getAndSet(o, v); }
+    public boolean getAndSetRelease(Object o, boolean v) { return getAndSet(o, v); }
+    public boolean getAndSet(Object a, int i, boolean v) { long p = spot(a, i); boolean w = U.getBoolean(a, p); U.putBoolean(a, p, v); return w; }
+    public boolean compareAndExchange(Object o, boolean a, boolean b) { boolean w = U.getBoolean(o, at); if (w == a) U.putBoolean(o, at, b); return w; }
+    public VarHandle withInvokeExactBehavior() { return this; }
+}
+//// java/lang/invoke/MethodHandles
+package java.lang.invoke;
+public class MethodHandles {
+    private static final Lookup one = new Lookup(Object.class);
+    public static Lookup lookup() { return one; }
+    public static Lookup lookupIn(Class<?> c) { return new Lookup(c); }
+    public static Lookup privateLookupIn(Class<?> c, Lookup l) { return new Lookup(c); }
+    public static VarHandle arrayElementVarHandle(Class<?> c) { return new VarHandle(16, c.getComponentType(), c); }
+    public static final class Lookup {
+        private final Class<?> in;
+        Lookup(Class<?> c) { in = c; }
+        public Class<?> lookupClass() { return in; }
+        public VarHandle findVarHandle(Class<?> c, String n, Class<?> t) throws NoSuchFieldException, IllegalAccessException { return new VarHandle(jdk.internal.access.SharedSecrets.getJavaLangAccess().offset(c, n), t, null); }
+    }
+}
+//// java/lang/invoke/MethodHandle
+package java.lang.invoke;
+public abstract class MethodHandle {
+    public abstract Object invokeWithArguments(Object... a) throws Throwable;
+    public final Object invoke(Object... a) throws Throwable { return invokeWithArguments(a); }
+    public final Object invokeExact(Object... a) throws Throwable { return invokeWithArguments(a); }
+}
+//// java/util/concurrent/atomic/AtomicIntegerFieldUpdater
+package java.util.concurrent.atomic;
+import jdk.internal.misc.Unsafe;
+public class AtomicIntegerFieldUpdater<T> {
+    private static final Unsafe U = Unsafe.getUnsafe();
+    private final long at;
+    private AtomicIntegerFieldUpdater(long a) { at = a; }
+    public static <X> AtomicIntegerFieldUpdater<X> newUpdater(Class<X> c, String n) { return new AtomicIntegerFieldUpdater<>(U.objectFieldOffset(c, n)); }
+    public boolean compareAndSet(T o, int a, int b) { return U.casInt(o, at, a, b); }
+    public int get(T o) { return U.getInt(o, at); }
+    public void set(T o, int v) { U.putInt(o, at, v); }
+    public int getAndSet(T o, int v) { return U.getAndSetInt(o, at, v); }
+    public int getAndIncrement(T o) { return U.getAndAddInt(o, at, 1); }
+    public int incrementAndGet(T o) { return U.getAndAddInt(o, at, 1) + 1; }
+    public int decrementAndGet(T o) { return U.getAndAddInt(o, at, -1) - 1; }
+}
+//// java/util/concurrent/atomic/AtomicLongFieldUpdater
+package java.util.concurrent.atomic;
+import jdk.internal.misc.Unsafe;
+public class AtomicLongFieldUpdater<T> {
+    private static final Unsafe U = Unsafe.getUnsafe();
+    private final long at;
+    private AtomicLongFieldUpdater(long a) { at = a; }
+    public static <X> AtomicLongFieldUpdater<X> newUpdater(Class<X> c, String n) { return new AtomicLongFieldUpdater<>(U.objectFieldOffset(c, n)); }
+    public boolean compareAndSet(T o, long a, long b) { return U.casLong(o, at, a, b); }
+    public long get(T o) { return U.getLong(o, at); }
+    public void set(T o, long v) { U.putLong(o, at, v); }
+    public long getAndSet(T o, long v) { return U.getAndSetLong(o, at, v); }
+    public long getAndIncrement(T o) { return U.getAndAddLong(o, at, 1); }
+    public long incrementAndGet(T o) { return U.getAndAddLong(o, at, 1) + 1; }
+    public long decrementAndGet(T o) { return U.getAndAddLong(o, at, -1) - 1; }
+}
+//// java/util/concurrent/atomic/AtomicReferenceFieldUpdater
+package java.util.concurrent.atomic;
+import jdk.internal.misc.Unsafe;
+public class AtomicReferenceFieldUpdater<T, V> {
+    private static final Unsafe U = Unsafe.getUnsafe();
+    private final long at;
+    private AtomicReferenceFieldUpdater(long a) { at = a; }
+    public static <X, W> AtomicReferenceFieldUpdater<X, W> newUpdater(Class<X> c, Class<W> w, String n) { return new AtomicReferenceFieldUpdater<>(U.objectFieldOffset(c, n)); }
+    public boolean compareAndSet(T o, V a, V b) { return U.casRef(o, at, a, b); }
+    public V get(T o) { return (V) U.getRef(o, at); }
+    public void set(T o, V v) { U.putRef(o, at, v); }
+    public V getAndSet(T o, V v) { V w = (V) U.getRef(o, at); U.putRef(o, at, v); return w; }
+}
+//// java/lang/Module
+package java.lang;
+public final class Module {
+    static final Module unnamed = new Module();
+    public boolean isNamed() { return false; }
+    public String getName() { return null; }
+    public void addReads(Module m) {}
+    public boolean isExported(String p, Module m) { return true; }
+    public boolean isOpen(String p, Module m) { return true; }
+    public java.io.InputStream getResourceAsStream(String n) { byte[] b = Class.bytes(n); return b == null ? null : new java.io.ByteArrayInputStream(b); }
+}
+//// java/lang/ClassLoader
+package java.lang;
+public class ClassLoader {
+    private static final ClassLoader system = new ClassLoader();
+    protected ClassLoader() {}
+    protected ClassLoader(ClassLoader p) {}
+    public static ClassLoader getSystemClassLoader() { return system; }
+    public static ClassLoader getPlatformClassLoader() { return system; }
+    public final ClassLoader getParent() { return null; }
+    public Class<?> loadClass(String n) throws ClassNotFoundException { return Class.forName(n); }
+    public java.io.InputStream getResourceAsStream(String n) { byte[] b = Class.bytes(n); return b == null ? null : new java.io.ByteArrayInputStream(b); }
+    public java.net.URL getResource(String n) { return Class.bytes(n) == null ? null : new java.net.URL("resource", n); }
+    public static java.io.InputStream getSystemResourceAsStream(String n) { return system.getResourceAsStream(n); }
+    public static byte[] bytesOf(String n) { return Class.bytes(n); }
+}
+//// java/lang/AotReflect
+package java.lang;
+public final class AotReflect {
+    static java.lang.reflect.Method method(int k) { return new java.lang.reflect.Method(k, Class.methodName0(k), Class.methodKind0(k), Class.methodParams0(k), Class.numbered(Class.methodClass0(k))); }
+    static java.lang.reflect.Constructor<?> constructor(int k, Class<?> c) { return new java.lang.reflect.Constructor<>(k, Class.methodParams0(k), c); }
+    public static Class<?>[] classes(String d) { return Class.classes(d); }
+    public static Object call(int k, Object o, long[] p, Object[] r) { return Class.call0(k, o, p, r); }
+    public static Object make(Class<?> c) { return c.make(); }
+}
+//// java/lang/reflect/Executable
+package java.lang.reflect;
+public abstract class Executable extends AccessibleObject {
+    final int number; final String params;
+    Executable(int n, String p) { number = n; params = p; }
+    public Class<?>[] getParameterTypes() { return AotReflect.classes(params); }
+    public int getParameterCount() { return getParameterTypes().length; }
+    Object run(Object self, Object[] a, int kind) throws InvocationTargetException {
+        int n = a == null ? 0 : a.length;
+        long[] prims = new long[n + 1]; Object[] refs = new Object[n];
+        for (int i = 0, p = 0; i < n; i++) {
+            char c = params.charAt(p++);
+            if (c == '[') { while (params.charAt(p) == '[') p++; if (params.charAt(p++) == 'L') p = params.indexOf(';', p) + 1; refs[i] = a[i]; }
+            else if (c == 'L') { p = params.indexOf(';', p) + 1; refs[i] = a[i]; }
+            else prims[i] = c == 'Z' ? (Boolean) a[i] ? 1 : 0 : c == 'C' ? (Character) a[i] : c == 'D' ? Double.doubleToRawLongBits(((Number) a[i]).doubleValue()) : c == 'F' ? Float.floatToRawIntBits(((Number) a[i]).floatValue()) : ((Number) a[i]).longValue();
+        }
+        Object r;
+        try { r = AotReflect.call(number, self, prims, refs); } catch (Throwable t) { throw new InvocationTargetException(t); }
+        long v = prims[n];
+        return switch ((char) (kind & 255)) { case 'Z' -> (v & 255) != 0; case 'B' -> (byte) v; case 'C' -> (char) v; case 'S' -> (short) v; case 'I' -> (int) v; case 'J' -> v; case 'F' -> Float.intBitsToFloat((int) v); case 'D' -> Double.longBitsToDouble(v); default -> r; };
+    }
+}
+//// java/lang/reflect/AccessibleObject
+package java.lang.reflect;
+public class AccessibleObject {
+    public void setAccessible(boolean b) {}
+    public final boolean trySetAccessible() { return true; }
+}
+//// java/lang/reflect/Method
+package java.lang.reflect;
+public final class Method extends Executable {
+    private final String name; private final int kind; private final Class<?> in;
+    public Method(int k, String n, int kind, String p, Class<?> c) { super(k, p); name = n; this.kind = kind; in = c; }
+    public String getName() { return name; }
+    public Class<?> getDeclaringClass() { return in; }
+    public int getModifiers() { return 1 | ((kind & 256) != 0 ? 8 : 0); }
+    public Object invoke(Object o, Object... a) throws IllegalAccessException, InvocationTargetException { if ((kind & 256) == 0) o.getClass(); return run(o, a, kind); }
+}
+//// java/lang/reflect/Constructor
+package java.lang.reflect;
+public final class Constructor<T> extends Executable {
+    private final Class<?> in;
+    public Constructor(int k, String p, Class<?> c) { super(k, p); in = c; }
+    public Class<?> getDeclaringClass() { return in; }
+    public int getModifiers() { return 1; }
+    public T newInstance(Object... a) throws InstantiationException, IllegalAccessException, InvocationTargetException { Object o = AotReflect.make(in); run(o, a, 'V'); return (T) o; }
+}
+//// java/lang/reflect/Modifier
+package java.lang.reflect;
+public class Modifier {
+    public static final int PUBLIC = 1, STATIC = 8, ABSTRACT = 1024;
+    public static boolean isPublic(int m) { return (m & 1) != 0; }
+    public static boolean isStatic(int m) { return (m & 8) != 0; }
+    public static boolean isAbstract(int m) { return (m & 1024) != 0; }
+}
+//// java/net/URL
+package java.net;
+import java.io.*;
+public final class URL {
+    private final String protocol, path;
+    public URL(String protocol, String path) { this.protocol = protocol; this.path = path; }
+    public URL(String s) throws MalformedURLException {
+        int i = s.indexOf(':');
+        if (i < 2) throw new MalformedURLException("no protocol: " + s);
+        protocol = s.substring(0, i);
+        if (!java.util.List.of("file", "resource", "http", "https", "jar", "ftp").contains(protocol)) throw new MalformedURLException("unknown protocol: " + protocol);
+        path = s.substring(i + 1);
+    }
+    public URL(URL base, String s) throws MalformedURLException { this(s.indexOf(':') > 1 || base == null ? s : s.startsWith("/") ? base.protocol + ":" + s : base.protocol + ":" + base.path.substring(0, base.path.lastIndexOf('/') + 1) + s); }
+    public static URL of(URI u, Object handler) throws MalformedURLException { return new URL(u.toString()); }
+    public String getProtocol() { return protocol; }
+    public String getPath() { return path; }
+    public String getFile() { return path; }
+    public String getHost() { return ""; }
+    public String getQuery() { return null; }
+    public InputStream openStream() throws IOException {
+        if (protocol.equals("file")) return new FileInputStream(path.startsWith("//") ? path.substring(path.indexOf('/', 2)) : path);
+        byte[] b = protocol.equals("resource") ? ClassLoader.bytesOf(path) : null;
+        if (b == null) throw new FileNotFoundException(toString());
+        return new ByteArrayInputStream(b);
+    }
+    public URLConnection openConnection() throws IOException { return new URLConnection(this); }
+    public String toExternalForm() { return protocol + ":" + path; }
+    public String toString() { return toExternalForm(); }
+    public URI toURI() throws URISyntaxException { return new URI(toString()); }
+    public boolean equals(Object o) { return o instanceof URL u && u.toString().equals(toString()); }
+    public int hashCode() { return toString().hashCode(); }
+}
+//// java/net/URLConnection
+package java.net;
+import java.io.*;
+public class URLConnection {
+    private final URL url;
+    URLConnection(URL u) { url = u; }
+    public void connect() {}
+    public void setConnectTimeout(int i) {}
+    public void setReadTimeout(int i) {}
+    public int getContentLength() { return -1; }
+    public URL getURL() { return url; }
+    public InputStream getInputStream() throws IOException { return url.openStream(); }
+}
+//// java/nio/Buffer
+package java.nio;
+public abstract class Buffer {
+    long address; int capacity, limit, position, mark = -1, shift; Object base; Object keeper; boolean big, readOnly;
+    static final jdk.internal.misc.Unsafe U = jdk.internal.misc.Unsafe.getUnsafe();
+    public final int capacity() { return capacity; }
+    public final int position() { return position; }
+    public final int limit() { return limit; }
+    public final int remaining() { return Math.max(0, limit - position); }
+    public final boolean hasRemaining() { return position < limit; }
+    public boolean isReadOnly() { return readOnly; }
+    public boolean isDirect() { return base == null; }
+    public final boolean hasArray() { return base != null && !readOnly; }
+    public Object array() { if (!hasArray()) throw new UnsupportedOperationException(); return base; }
+    public final int arrayOffset() { return (int) ((address - 16) >> shift); }
+    Buffer setPosition(int p) { if (p < 0 || p > limit) throw new IllegalArgumentException("newPosition " + p + ", limit " + limit); position = p; if (mark > p) mark = -1; return this; }
+    Buffer setLimit(int l) { if (l < 0 || l > capacity) throw new IllegalArgumentException("newLimit " + l + ", capacity " + capacity); limit = l; if (position > l) position = l; return this; }
+    public Buffer position(int p) { return setPosition(p); }
+    public Buffer limit(int l) { return setLimit(l); }
+    public Buffer clear() { position = 0; limit = capacity; mark = -1; return this; }
+    public Buffer flip() { limit = position; position = 0; mark = -1; return this; }
+    public Buffer rewind() { position = 0; mark = -1; return this; }
+    public Buffer mark() { mark = position; return this; }
+    public Buffer reset() { if (mark < 0) throw new InvalidMarkException(); position = mark; return this; }
+    final long next(int n) { int p = position; if (limit - p < n) throw new BufferUnderflowException(); position = p + n; return address + ((long) p << shift); }
+    final long nextPut(int n) { if (readOnly) throw new ReadOnlyBufferException(); int p = position; if (limit - p < n) throw new BufferOverflowException(); position = p + n; return address + ((long) p << shift); }
+    final long at(int i, int n) { if (i < 0 || n > limit - i) throw new IndexOutOfBoundsException("" + i); return address + ((long) i << shift); }
+    void share(Buffer b, long a, int n, int sh) { base = b.base; keeper = b.keeper == null ? b : b.keeper; address = a; capacity = limit = n; shift = sh; big = b.big; readOnly = b.readOnly; }
+    public String toString() { return getClass().getName() + "[pos=" + position + " lim=" + limit + " cap=" + capacity + "]"; }
+}
+//// java/nio/InvalidMarkException
+package java.nio;
+public class InvalidMarkException extends IllegalStateException {}
+//// java/nio/BufferUnderflowException
+package java.nio;
+public class BufferUnderflowException extends RuntimeException {}
+//// java/nio/BufferOverflowException
+package java.nio;
+public class BufferOverflowException extends RuntimeException {}
+//// java/nio/ReadOnlyBufferException
+package java.nio;
+public class ReadOnlyBufferException extends UnsupportedOperationException {}
+//// java/nio/ByteOrder
+package java.nio;
+public final class ByteOrder {
+    public static final ByteOrder BIG_ENDIAN = new ByteOrder("BIG_ENDIAN"), LITTLE_ENDIAN = new ByteOrder("LITTLE_ENDIAN");
+    private final String name;
+    private ByteOrder(String n) { name = n; }
+    public static ByteOrder nativeOrder() { return LITTLE_ENDIAN; }
+    public String toString() { return name; }
+}
+//// java/nio/ByteBuffer
+package java.nio;
+public class ByteBuffer extends Buffer implements Comparable<ByteBuffer> {
+    ByteBuffer() {}
+    ByteBuffer(byte[] a, int off, int n) { base = a; address = 16; shift = 0; capacity = a.length; position = off; limit = off + n; big = true; }
+    ByteBuffer(Buffer b, long at, int n) { share(b, at, n, 0); }
+    public static ByteBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new ByteBuffer(new byte[n], 0, n); }
+    public static ByteBuffer wrap(byte[] a) { return new ByteBuffer(a, 0, a.length); }
+    public static ByteBuffer wrap(byte[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new ByteBuffer(a, off, n); }
+    public byte[] array() { return (byte[]) super.array(); }
+    public byte get() { long a = next(1); return U.getByte(base, a); }
+    public byte get(int i) { long a = at(i, 1); return U.getByte(base, a); }
+    public ByteBuffer put(byte v) { long a = nextPut(1); U.putByte(base, a, v); return this; }
+    public ByteBuffer put(int i, byte v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); U.putByte(base, a, v); return this; }
+    public ByteBuffer get(byte[] d) { return get(d, 0, d.length); }
+    public ByteBuffer get(byte[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); U.copyMemory(base, a, d, 16 + off, n); return this; }
+    public ByteBuffer get(int at, byte[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public ByteBuffer get(int at, byte[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public ByteBuffer put(byte[] d) { return put(d, 0, d.length); }
+    public ByteBuffer put(byte[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 1 == 1) U.copyMemory(d, 16 + ((long) off << 0), base, a, (long) n << 0); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); U.putByte(base, p, d[off + i]); } return this; }
+    public ByteBuffer put(ByteBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 1 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 0); else while (n-- > 0) put(b.get()); return this; }
+    public ByteBuffer slice() { return new ByteBuffer(this, address + ((long) position << shift), remaining()); }
+    public ByteBuffer slice(int i, int n) { return new ByteBuffer(this, at(i, n), n); }
+    public ByteBuffer duplicate() { ByteBuffer b = new ByteBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark; b.big = true; return b; }
+    public ByteBuffer asReadOnlyBuffer() { ByteBuffer b = duplicate(); b.readOnly = true; return b; }
+    public ByteBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public ByteBuffer position(int p) { setPosition(p); return this; }
+    public ByteBuffer limit(int l) { setLimit(l); return this; }
+    public ByteBuffer clear() { super.clear(); return this; }
+    public ByteBuffer flip() { super.flip(); return this; }
+    public ByteBuffer rewind() { super.rewind(); return this; }
+    public ByteBuffer mark() { super.mark(); return this; }
+    public ByteBuffer reset() { super.reset(); return this; }
+    public ByteBuffer order(ByteOrder o) { big = o == ByteOrder.BIG_ENDIAN; return this; }
+    public static ByteBuffer allocateDirect(int n) { ByteBuffer b = new ByteBuffer(); b.address = U.allocateMemory(Math.max(1, n)); b.capacity = b.limit = n; b.big = true; return b; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(ByteBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Byte.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof ByteBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+    public char getChar() { long a = next(2); return big ? Character.reverseBytes(U.getChar(base, a)) : U.getChar(base, a); }
+    public char getChar(int i) { long a = at(i, 2); return big ? Character.reverseBytes(U.getChar(base, a)) : U.getChar(base, a); }
+    public ByteBuffer putChar(char v) { long a = nextPut(2); U.putChar(base, a, big ? Character.reverseBytes(v) : v); return this; }
+    public ByteBuffer putChar(int i, char v) { long a = at(i, 2); U.putChar(base, a, big ? Character.reverseBytes(v) : v); return this; }
+    public CharBuffer asCharBuffer() { return new CharBuffer(this, address + position, remaining() >> 1); }
+    public short getShort() { long a = next(2); return big ? Short.reverseBytes(U.getShort(base, a)) : U.getShort(base, a); }
+    public short getShort(int i) { long a = at(i, 2); return big ? Short.reverseBytes(U.getShort(base, a)) : U.getShort(base, a); }
+    public ByteBuffer putShort(short v) { long a = nextPut(2); U.putShort(base, a, big ? Short.reverseBytes(v) : v); return this; }
+    public ByteBuffer putShort(int i, short v) { long a = at(i, 2); U.putShort(base, a, big ? Short.reverseBytes(v) : v); return this; }
+    public ShortBuffer asShortBuffer() { return new ShortBuffer(this, address + position, remaining() >> 1); }
+    public int getInt() { long a = next(4); return big ? Integer.reverseBytes(U.getInt(base, a)) : U.getInt(base, a); }
+    public int getInt(int i) { long a = at(i, 4); return big ? Integer.reverseBytes(U.getInt(base, a)) : U.getInt(base, a); }
+    public ByteBuffer putInt(int v) { long a = nextPut(4); U.putInt(base, a, big ? Integer.reverseBytes(v) : v); return this; }
+    public ByteBuffer putInt(int i, int v) { long a = at(i, 4); U.putInt(base, a, big ? Integer.reverseBytes(v) : v); return this; }
+    public IntBuffer asIntBuffer() { return new IntBuffer(this, address + position, remaining() >> 2); }
+    public long getLong() { long a = next(8); return big ? Long.reverseBytes(U.getLong(base, a)) : U.getLong(base, a); }
+    public long getLong(int i) { long a = at(i, 8); return big ? Long.reverseBytes(U.getLong(base, a)) : U.getLong(base, a); }
+    public ByteBuffer putLong(long v) { long a = nextPut(8); U.putLong(base, a, big ? Long.reverseBytes(v) : v); return this; }
+    public ByteBuffer putLong(int i, long v) { long a = at(i, 8); U.putLong(base, a, big ? Long.reverseBytes(v) : v); return this; }
+    public LongBuffer asLongBuffer() { return new LongBuffer(this, address + position, remaining() >> 3); }
+    public float getFloat() { long a = next(4); return big ? Float.intBitsToFloat(Integer.reverseBytes(U.getInt(base, a))) : U.getFloat(base, a); }
+    public float getFloat(int i) { long a = at(i, 4); return big ? Float.intBitsToFloat(Integer.reverseBytes(U.getInt(base, a))) : U.getFloat(base, a); }
+    public ByteBuffer putFloat(float v) { long a = nextPut(4); if (big) U.putInt(base, a, Integer.reverseBytes(Float.floatToRawIntBits(v))); else U.putFloat(base, a, v); return this; }
+    public ByteBuffer putFloat(int i, float v) { long a = at(i, 4); if (big) U.putInt(base, a, Integer.reverseBytes(Float.floatToRawIntBits(v))); else U.putFloat(base, a, v); return this; }
+    public FloatBuffer asFloatBuffer() { return new FloatBuffer(this, address + position, remaining() >> 2); }
+    public double getDouble() { long a = next(8); return big ? Double.longBitsToDouble(Long.reverseBytes(U.getLong(base, a))) : U.getDouble(base, a); }
+    public double getDouble(int i) { long a = at(i, 8); return big ? Double.longBitsToDouble(Long.reverseBytes(U.getLong(base, a))) : U.getDouble(base, a); }
+    public ByteBuffer putDouble(double v) { long a = nextPut(8); if (big) U.putLong(base, a, Long.reverseBytes(Double.doubleToRawLongBits(v))); else U.putDouble(base, a, v); return this; }
+    public ByteBuffer putDouble(int i, double v) { long a = at(i, 8); if (big) U.putLong(base, a, Long.reverseBytes(Double.doubleToRawLongBits(v))); else U.putDouble(base, a, v); return this; }
+    public DoubleBuffer asDoubleBuffer() { return new DoubleBuffer(this, address + position, remaining() >> 3); }
+}
+//// java/nio/CharBuffer
+package java.nio;
+public class CharBuffer extends Buffer implements Comparable<CharBuffer> {
+    CharBuffer() {}
+    CharBuffer(char[] a, int off, int n) { base = a; address = 16; shift = 1; capacity = a.length; position = off; limit = off + n;  }
+    CharBuffer(Buffer b, long at, int n) { share(b, at, n, 1); }
+    public static CharBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new CharBuffer(new char[n], 0, n); }
+    public static CharBuffer wrap(char[] a) { return new CharBuffer(a, 0, a.length); }
+    public static CharBuffer wrap(char[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new CharBuffer(a, off, n); }
+    public char[] array() { return (char[]) super.array(); }
+    public char get() { long a = next(1); return (big ? Character.reverseBytes(U.getChar(base, a)) : U.getChar(base, a)); }
+    public char get(int i) { long a = at(i, 1); return (big ? Character.reverseBytes(U.getChar(base, a)) : U.getChar(base, a)); }
+    public CharBuffer put(char v) { long a = nextPut(1); U.putChar(base, a, big ? Character.reverseBytes(v) : v); return this; }
+    public CharBuffer put(int i, char v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); U.putChar(base, a, big ? Character.reverseBytes(v) : v); return this; }
+    public CharBuffer get(char[] d) { return get(d, 0, d.length); }
+    public CharBuffer get(char[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Character.reverseBytes(U.getChar(base, p)) : U.getChar(base, p)); } return this; }
+    public CharBuffer get(int at, char[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public CharBuffer get(int at, char[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public CharBuffer put(char[] d) { return put(d, 0, d.length); }
+    public CharBuffer put(char[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 2 == 1) U.copyMemory(d, 16 + ((long) off << 1), base, a, (long) n << 1); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); U.putChar(base, p, big ? Character.reverseBytes(d[off + i]) : d[off + i]); } return this; }
+    public CharBuffer put(CharBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 2 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 1); else while (n-- > 0) put(b.get()); return this; }
+    public CharBuffer slice() { return new CharBuffer(this, address + ((long) position << shift), remaining()); }
+    public CharBuffer slice(int i, int n) { return new CharBuffer(this, at(i, n), n); }
+    public CharBuffer duplicate() { CharBuffer b = new CharBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public CharBuffer asReadOnlyBuffer() { CharBuffer b = duplicate(); b.readOnly = true; return b; }
+    public CharBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public CharBuffer position(int p) { setPosition(p); return this; }
+    public CharBuffer limit(int l) { setLimit(l); return this; }
+    public CharBuffer clear() { super.clear(); return this; }
+    public CharBuffer flip() { super.flip(); return this; }
+    public CharBuffer rewind() { super.rewind(); return this; }
+    public CharBuffer mark() { super.mark(); return this; }
+    public CharBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(CharBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Character.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof CharBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+    public char charAt(int i) { return get(position + i); }
+    public int length() { return remaining(); }
+    public String toString() { char[] c = new char[remaining()]; duplicate().get(c); return new String(c); }
+}
+//// java/nio/ShortBuffer
+package java.nio;
+public class ShortBuffer extends Buffer implements Comparable<ShortBuffer> {
+    ShortBuffer() {}
+    ShortBuffer(short[] a, int off, int n) { base = a; address = 16; shift = 1; capacity = a.length; position = off; limit = off + n;  }
+    ShortBuffer(Buffer b, long at, int n) { share(b, at, n, 1); }
+    public static ShortBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new ShortBuffer(new short[n], 0, n); }
+    public static ShortBuffer wrap(short[] a) { return new ShortBuffer(a, 0, a.length); }
+    public static ShortBuffer wrap(short[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new ShortBuffer(a, off, n); }
+    public short[] array() { return (short[]) super.array(); }
+    public short get() { long a = next(1); return (big ? Short.reverseBytes(U.getShort(base, a)) : U.getShort(base, a)); }
+    public short get(int i) { long a = at(i, 1); return (big ? Short.reverseBytes(U.getShort(base, a)) : U.getShort(base, a)); }
+    public ShortBuffer put(short v) { long a = nextPut(1); U.putShort(base, a, big ? Short.reverseBytes(v) : v); return this; }
+    public ShortBuffer put(int i, short v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); U.putShort(base, a, big ? Short.reverseBytes(v) : v); return this; }
+    public ShortBuffer get(short[] d) { return get(d, 0, d.length); }
+    public ShortBuffer get(short[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Short.reverseBytes(U.getShort(base, p)) : U.getShort(base, p)); } return this; }
+    public ShortBuffer get(int at, short[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public ShortBuffer get(int at, short[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public ShortBuffer put(short[] d) { return put(d, 0, d.length); }
+    public ShortBuffer put(short[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 2 == 1) U.copyMemory(d, 16 + ((long) off << 1), base, a, (long) n << 1); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); U.putShort(base, p, big ? Short.reverseBytes(d[off + i]) : d[off + i]); } return this; }
+    public ShortBuffer put(ShortBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 2 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 1); else while (n-- > 0) put(b.get()); return this; }
+    public ShortBuffer slice() { return new ShortBuffer(this, address + ((long) position << shift), remaining()); }
+    public ShortBuffer slice(int i, int n) { return new ShortBuffer(this, at(i, n), n); }
+    public ShortBuffer duplicate() { ShortBuffer b = new ShortBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public ShortBuffer asReadOnlyBuffer() { ShortBuffer b = duplicate(); b.readOnly = true; return b; }
+    public ShortBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public ShortBuffer position(int p) { setPosition(p); return this; }
+    public ShortBuffer limit(int l) { setLimit(l); return this; }
+    public ShortBuffer clear() { super.clear(); return this; }
+    public ShortBuffer flip() { super.flip(); return this; }
+    public ShortBuffer rewind() { super.rewind(); return this; }
+    public ShortBuffer mark() { super.mark(); return this; }
+    public ShortBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(ShortBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Short.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof ShortBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+}
+//// java/nio/IntBuffer
+package java.nio;
+public class IntBuffer extends Buffer implements Comparable<IntBuffer> {
+    IntBuffer() {}
+    IntBuffer(int[] a, int off, int n) { base = a; address = 16; shift = 2; capacity = a.length; position = off; limit = off + n;  }
+    IntBuffer(Buffer b, long at, int n) { share(b, at, n, 2); }
+    public static IntBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new IntBuffer(new int[n], 0, n); }
+    public static IntBuffer wrap(int[] a) { return new IntBuffer(a, 0, a.length); }
+    public static IntBuffer wrap(int[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new IntBuffer(a, off, n); }
+    public int[] array() { return (int[]) super.array(); }
+    public int get() { long a = next(1); return (big ? Integer.reverseBytes(U.getInt(base, a)) : U.getInt(base, a)); }
+    public int get(int i) { long a = at(i, 1); return (big ? Integer.reverseBytes(U.getInt(base, a)) : U.getInt(base, a)); }
+    public IntBuffer put(int v) { long a = nextPut(1); U.putInt(base, a, big ? Integer.reverseBytes(v) : v); return this; }
+    public IntBuffer put(int i, int v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); U.putInt(base, a, big ? Integer.reverseBytes(v) : v); return this; }
+    public IntBuffer get(int[] d) { return get(d, 0, d.length); }
+    public IntBuffer get(int[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Integer.reverseBytes(U.getInt(base, p)) : U.getInt(base, p)); } return this; }
+    public IntBuffer get(int at, int[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public IntBuffer get(int at, int[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public IntBuffer put(int[] d) { return put(d, 0, d.length); }
+    public IntBuffer put(int[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 4 == 1) U.copyMemory(d, 16 + ((long) off << 2), base, a, (long) n << 2); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); U.putInt(base, p, big ? Integer.reverseBytes(d[off + i]) : d[off + i]); } return this; }
+    public IntBuffer put(IntBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 4 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 2); else while (n-- > 0) put(b.get()); return this; }
+    public IntBuffer slice() { return new IntBuffer(this, address + ((long) position << shift), remaining()); }
+    public IntBuffer slice(int i, int n) { return new IntBuffer(this, at(i, n), n); }
+    public IntBuffer duplicate() { IntBuffer b = new IntBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public IntBuffer asReadOnlyBuffer() { IntBuffer b = duplicate(); b.readOnly = true; return b; }
+    public IntBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public IntBuffer position(int p) { setPosition(p); return this; }
+    public IntBuffer limit(int l) { setLimit(l); return this; }
+    public IntBuffer clear() { super.clear(); return this; }
+    public IntBuffer flip() { super.flip(); return this; }
+    public IntBuffer rewind() { super.rewind(); return this; }
+    public IntBuffer mark() { super.mark(); return this; }
+    public IntBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(IntBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Integer.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof IntBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+}
+//// java/nio/LongBuffer
+package java.nio;
+public class LongBuffer extends Buffer implements Comparable<LongBuffer> {
+    LongBuffer() {}
+    LongBuffer(long[] a, int off, int n) { base = a; address = 16; shift = 3; capacity = a.length; position = off; limit = off + n;  }
+    LongBuffer(Buffer b, long at, int n) { share(b, at, n, 3); }
+    public static LongBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new LongBuffer(new long[n], 0, n); }
+    public static LongBuffer wrap(long[] a) { return new LongBuffer(a, 0, a.length); }
+    public static LongBuffer wrap(long[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new LongBuffer(a, off, n); }
+    public long[] array() { return (long[]) super.array(); }
+    public long get() { long a = next(1); return (big ? Long.reverseBytes(U.getLong(base, a)) : U.getLong(base, a)); }
+    public long get(int i) { long a = at(i, 1); return (big ? Long.reverseBytes(U.getLong(base, a)) : U.getLong(base, a)); }
+    public LongBuffer put(long v) { long a = nextPut(1); U.putLong(base, a, big ? Long.reverseBytes(v) : v); return this; }
+    public LongBuffer put(int i, long v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); U.putLong(base, a, big ? Long.reverseBytes(v) : v); return this; }
+    public LongBuffer get(long[] d) { return get(d, 0, d.length); }
+    public LongBuffer get(long[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Long.reverseBytes(U.getLong(base, p)) : U.getLong(base, p)); } return this; }
+    public LongBuffer get(int at, long[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public LongBuffer get(int at, long[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public LongBuffer put(long[] d) { return put(d, 0, d.length); }
+    public LongBuffer put(long[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 8 == 1) U.copyMemory(d, 16 + ((long) off << 3), base, a, (long) n << 3); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); U.putLong(base, p, big ? Long.reverseBytes(d[off + i]) : d[off + i]); } return this; }
+    public LongBuffer put(LongBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 8 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 3); else while (n-- > 0) put(b.get()); return this; }
+    public LongBuffer slice() { return new LongBuffer(this, address + ((long) position << shift), remaining()); }
+    public LongBuffer slice(int i, int n) { return new LongBuffer(this, at(i, n), n); }
+    public LongBuffer duplicate() { LongBuffer b = new LongBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public LongBuffer asReadOnlyBuffer() { LongBuffer b = duplicate(); b.readOnly = true; return b; }
+    public LongBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public LongBuffer position(int p) { setPosition(p); return this; }
+    public LongBuffer limit(int l) { setLimit(l); return this; }
+    public LongBuffer clear() { super.clear(); return this; }
+    public LongBuffer flip() { super.flip(); return this; }
+    public LongBuffer rewind() { super.rewind(); return this; }
+    public LongBuffer mark() { super.mark(); return this; }
+    public LongBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(LongBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Long.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof LongBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+}
+//// java/nio/FloatBuffer
+package java.nio;
+public class FloatBuffer extends Buffer implements Comparable<FloatBuffer> {
+    FloatBuffer() {}
+    FloatBuffer(float[] a, int off, int n) { base = a; address = 16; shift = 2; capacity = a.length; position = off; limit = off + n;  }
+    FloatBuffer(Buffer b, long at, int n) { share(b, at, n, 2); }
+    public static FloatBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new FloatBuffer(new float[n], 0, n); }
+    public static FloatBuffer wrap(float[] a) { return new FloatBuffer(a, 0, a.length); }
+    public static FloatBuffer wrap(float[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new FloatBuffer(a, off, n); }
+    public float[] array() { return (float[]) super.array(); }
+    public float get() { long a = next(1); return (big ? Float.intBitsToFloat(Integer.reverseBytes(U.getInt(base, a))) : U.getFloat(base, a)); }
+    public float get(int i) { long a = at(i, 1); return (big ? Float.intBitsToFloat(Integer.reverseBytes(U.getInt(base, a))) : U.getFloat(base, a)); }
+    public FloatBuffer put(float v) { long a = nextPut(1); if (big) U.putInt(base, a, Integer.reverseBytes(Float.floatToRawIntBits(v))); else U.putFloat(base, a, v); return this; }
+    public FloatBuffer put(int i, float v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); if (big) U.putInt(base, a, Integer.reverseBytes(Float.floatToRawIntBits(v))); else U.putFloat(base, a, v); return this; }
+    public FloatBuffer get(float[] d) { return get(d, 0, d.length); }
+    public FloatBuffer get(float[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Float.intBitsToFloat(Integer.reverseBytes(U.getInt(base, p))) : U.getFloat(base, p)); } return this; }
+    public FloatBuffer get(int at, float[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public FloatBuffer get(int at, float[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public FloatBuffer put(float[] d) { return put(d, 0, d.length); }
+    public FloatBuffer put(float[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 4 == 1) U.copyMemory(d, 16 + ((long) off << 2), base, a, (long) n << 2); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); if (big) U.putInt(base, p, Integer.reverseBytes(Float.floatToRawIntBits(d[off + i]))); else U.putFloat(base, p, d[off + i]); } return this; }
+    public FloatBuffer put(FloatBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 4 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 2); else while (n-- > 0) put(b.get()); return this; }
+    public FloatBuffer slice() { return new FloatBuffer(this, address + ((long) position << shift), remaining()); }
+    public FloatBuffer slice(int i, int n) { return new FloatBuffer(this, at(i, n), n); }
+    public FloatBuffer duplicate() { FloatBuffer b = new FloatBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public FloatBuffer asReadOnlyBuffer() { FloatBuffer b = duplicate(); b.readOnly = true; return b; }
+    public FloatBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public FloatBuffer position(int p) { setPosition(p); return this; }
+    public FloatBuffer limit(int l) { setLimit(l); return this; }
+    public FloatBuffer clear() { super.clear(); return this; }
+    public FloatBuffer flip() { super.flip(); return this; }
+    public FloatBuffer rewind() { super.rewind(); return this; }
+    public FloatBuffer mark() { super.mark(); return this; }
+    public FloatBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(FloatBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Float.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof FloatBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+}
+//// java/nio/DoubleBuffer
+package java.nio;
+public class DoubleBuffer extends Buffer implements Comparable<DoubleBuffer> {
+    DoubleBuffer() {}
+    DoubleBuffer(double[] a, int off, int n) { base = a; address = 16; shift = 3; capacity = a.length; position = off; limit = off + n;  }
+    DoubleBuffer(Buffer b, long at, int n) { share(b, at, n, 3); }
+    public static DoubleBuffer allocate(int n) { if (n < 0) throw new IllegalArgumentException("capacity < 0"); return new DoubleBuffer(new double[n], 0, n); }
+    public static DoubleBuffer wrap(double[] a) { return new DoubleBuffer(a, 0, a.length); }
+    public static DoubleBuffer wrap(double[] a, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, a.length); return new DoubleBuffer(a, off, n); }
+    public double[] array() { return (double[]) super.array(); }
+    public double get() { long a = next(1); return (big ? Double.longBitsToDouble(Long.reverseBytes(U.getLong(base, a))) : U.getDouble(base, a)); }
+    public double get(int i) { long a = at(i, 1); return (big ? Double.longBitsToDouble(Long.reverseBytes(U.getLong(base, a))) : U.getDouble(base, a)); }
+    public DoubleBuffer put(double v) { long a = nextPut(1); if (big) U.putLong(base, a, Long.reverseBytes(Double.doubleToRawLongBits(v))); else U.putDouble(base, a, v); return this; }
+    public DoubleBuffer put(int i, double v) { long a = at(i, 1); if (readOnly) throw new ReadOnlyBufferException(); if (big) U.putLong(base, a, Long.reverseBytes(Double.doubleToRawLongBits(v))); else U.putDouble(base, a, v); return this; }
+    public DoubleBuffer get(double[] d) { return get(d, 0, d.length); }
+    public DoubleBuffer get(double[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = next(n); for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); d[off + i] = (big ? Double.longBitsToDouble(Long.reverseBytes(U.getLong(base, p))) : U.getDouble(base, p)); } return this; }
+    public DoubleBuffer get(int at, double[] d) { for (int i = 0; i < d.length; i++) d[i] = get(at + i); return this; }
+    public DoubleBuffer get(int at, double[] d, int off, int n) { for (int i = 0; i < n; i++) d[off + i] = get(at + i); return this; }
+    public DoubleBuffer put(double[] d) { return put(d, 0, d.length); }
+    public DoubleBuffer put(double[] d, int off, int n) { java.util.Objects.checkFromIndexSize(off, n, d.length); long a = nextPut(n); if (!big || 8 == 1) U.copyMemory(d, 16 + ((long) off << 3), base, a, (long) n << 3); else for (int i = 0; i < n; i++) { long p = a + ((long) i << shift); if (big) U.putLong(base, p, Long.reverseBytes(Double.doubleToRawLongBits(d[off + i]))); else U.putDouble(base, p, d[off + i]); } return this; }
+    public DoubleBuffer put(DoubleBuffer b) { int n = b.remaining(); if (n > remaining()) throw new BufferOverflowException(); if (b.big == big || 8 == 1) U.copyMemory(b.base, b.next(n), base, nextPut(n), (long) n << 3); else while (n-- > 0) put(b.get()); return this; }
+    public DoubleBuffer slice() { return new DoubleBuffer(this, address + ((long) position << shift), remaining()); }
+    public DoubleBuffer slice(int i, int n) { return new DoubleBuffer(this, at(i, n), n); }
+    public DoubleBuffer duplicate() { DoubleBuffer b = new DoubleBuffer(this, address, capacity); b.limit = limit; b.position = position; b.mark = mark;  return b; }
+    public DoubleBuffer asReadOnlyBuffer() { DoubleBuffer b = duplicate(); b.readOnly = true; return b; }
+    public DoubleBuffer compact() { int n = remaining(); U.copyMemory(base, address + ((long) position << shift), base, address, (long) n << shift); position = n; limit = capacity; mark = -1; return this; }
+    public DoubleBuffer position(int p) { setPosition(p); return this; }
+    public DoubleBuffer limit(int l) { setLimit(l); return this; }
+    public DoubleBuffer clear() { super.clear(); return this; }
+    public DoubleBuffer flip() { super.flip(); return this; }
+    public DoubleBuffer rewind() { super.rewind(); return this; }
+    public DoubleBuffer mark() { super.mark(); return this; }
+    public DoubleBuffer reset() { super.reset(); return this; }
+    public ByteOrder order() { return big ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN; }
+    public int compareTo(DoubleBuffer b) { int n = Math.min(remaining(), b.remaining()); for (int i = 0; i < n; i++) { int c = Double.compare(get(position + i), b.get(b.position + i)); if (c != 0) return c; } return remaining() - b.remaining(); }
+    public boolean equals(Object o) { return o instanceof DoubleBuffer b && b.remaining() == remaining() && compareTo(b) == 0; }
+    public int hashCode() { int h = 1; for (int i = limit - 1; i >= position; i--) h = 31 * h + (int) get(i); return h; }
+}
+//// java/util/concurrent/ThreadLocalRandom
+package java.util.concurrent;
+public class ThreadLocalRandom extends java.util.Random {
+    private static final ThreadLocalRandom one = new ThreadLocalRandom();
+    public static ThreadLocalRandom current() { return one; }
+    static void localInit() {}
+    static int getProbe() { return 1; }
+    static int advanceProbe(int p) { return p + 1; }
+    static int nextSecondarySeed() { return one.nextInt(); }
+}
+//// patch java/util/concurrent/ConcurrentHashMap
+static Class<?> comparableClassFor(Object x) { return x instanceof Comparable ? x.getClass() : null; }
+static int compareComparables(Class<?> k, Object a, Object b) { return b == null || b.getClass() != k ? 0 : ((Comparable) a).compareTo(b); }
+//// jdk/internal/vm/SharedThreadContainer
+package jdk.internal.vm;
+public class SharedThreadContainer extends ThreadContainer implements AutoCloseable {
+    public static SharedThreadContainer create(String n) { return new SharedThreadContainer(); }
+    public static SharedThreadContainer create(ThreadContainer p, String n) { return new SharedThreadContainer(); }
+    public void start(Thread t) { t.start(); }
+    public void close() {}
+}
+//// jdk/internal/vm/ThreadContainer
+package jdk.internal.vm;
+public abstract class ThreadContainer {}
+//// java/util/Locale
+package java.util;
+public final class Locale implements Cloneable, java.io.Serializable {
+    public static final Locale ROOT = new Locale("", ""), ENGLISH = new Locale("en", ""), US = new Locale("en", "US"), UK = new Locale("en", "GB"), GERMANY = new Locale("de", "DE"), FRANCE = new Locale("fr", "FR"), JAPAN = new Locale("ja", "JP");
+    public enum Category { DISPLAY, FORMAT }
+    private final String language, country;
+    private static Locale current = US;
+    public Locale(String l) { this(l, ""); }
+    public Locale(String l, String c) { language = l; country = c; }
+    public Locale(String l, String c, String v) { this(l, c); }
+    public static Locale of(String l) { return new Locale(l, ""); }
+    public static Locale of(String l, String c) { return new Locale(l, c); }
+    public static Locale forLanguageTag(String t) { int i = t.indexOf('-'); return i < 0 ? new Locale(t, "") : new Locale(t.substring(0, i), t.substring(i + 1)); }
+    public static Locale getDefault() { return current; }
+    public static Locale getDefault(Category c) { return current; }
+    public static void setDefault(Locale l) { current = l; }
+    public static Locale[] getAvailableLocales() { return new Locale[] {ROOT, US}; }
+    public String getLanguage() { return language; }
+    public String getCountry() { return country; }
+    public String getVariant() { return ""; }
+    public String getScript() { return ""; }
+    public String getDisplayName() { return toString(); }
+    public String getDisplayLanguage() { return language; }
+    public String toLanguageTag() { return language.isEmpty() ? "und" : country.isEmpty() ? language : language + "-" + country; }
+    public boolean hasExtensions() { return false; }
+    public Locale stripExtensions() { return this; }
+    public String getUnicodeLocaleType(String k) { return null; }
+    public boolean equals(Object o) { return o instanceof Locale l && l.language.equals(language) && l.country.equals(country); }
+    public int hashCode() { return toString().hashCode(); }
+    public String toString() { return country.isEmpty() ? language : language + "_" + country; }
+}
+//// java/lang/Package
+package java.lang;
+public class Package { private final String name; Package(String n) { name = n; } public String getName() { return name; } public String toString() { return "package " + name; } }
+//// java/lang/StackWalker
+package java.lang;
+public final class StackWalker {
+    public enum Option { RETAIN_CLASS_REFERENCE, SHOW_REFLECT_FRAMES, SHOW_HIDDEN_FRAMES }
+    public static StackWalker getInstance(Option o) { return new StackWalker(); }
+    public Class<?> getCallerClass() { return Object.class; }
+}
+//// java/util/concurrent/atomic/LongAdder
+package java.util.concurrent.atomic;
+public class LongAdder extends AtomicLong { public void add(long x) { addAndGet(x); } public void increment() { add(1); } public void decrement() { add(-1); } public long sum() { return get(); } public void reset() { set(0); } }
+//// java/io/File
+package java.io;
+import java.util.*;
+public class File implements Comparable<File>, Serializable {
+    public static final char separatorChar = '/', pathSeparatorChar = ':';
+    public static final String separator = "/", pathSeparator = ":";
+    private final String path;
+    private static native boolean stat0(String p, long[] to);
+    private static native String[] list0(String p);
+    private static native boolean change0(int what, String a, String b);
+    private static String clean(String p) { while (p.contains("//")) p = p.replace("//", "/"); return p.length() > 1 && p.endsWith("/") ? p.substring(0, p.length() - 1) : p; }
+    public File(String p) { path = clean(p); }
+    public File(String d, String p) { path = clean(d == null ? p : d.isEmpty() ? "/" + p : d + "/" + p); }
+    public File(File d, String p) { this(d == null ? null : d.path, p); }
+    public File(java.net.URI u) { this(u.getPath()); }
+    public String getPath() { return path; }
+    public String getName() { return path.substring(path.lastIndexOf('/') + 1); }
+    public String getParent() { int i = path.lastIndexOf('/'); return i < 0 ? null : i == 0 ? path.length() == 1 ? null : "/" : path.substring(0, i); }
+    public File getParentFile() { String p = getParent(); return p == null ? null : new File(p); }
+    public boolean isAbsolute() { return path.startsWith("/"); }
+    public String getAbsolutePath() { return isAbsolute() ? path : path.isEmpty() ? System.getProperty("user.dir") : System.getProperty("user.dir") + "/" + path; }
+    public File getAbsoluteFile() { return new File(getAbsolutePath()); }
+    public String getCanonicalPath() throws IOException { return toPath().toAbsolutePath().normalize().toString(); }
+    public File getCanonicalFile() throws IOException { return new File(getCanonicalPath()); }
+    private long of(int k) { long[] a = new long[3]; return stat0(path, a) ? a[k] : 0; }
+    private int kind() { return (int) of(0) & 0xf000; }
+    public boolean exists() { return of(0) != 0; }
+    public boolean isFile() { return kind() == 0x8000; }
+    public boolean isDirectory() { return kind() == 0x4000; }
+    public boolean isHidden() { return getName().startsWith("."); }
+    public long length() { return of(1); }
+    public long lastModified() { return of(2); }
+    public boolean canRead() { return change0(5, path, ""); }
+    public boolean canWrite() { return change0(6, path, ""); }
+    public boolean canExecute() { return change0(7, path, ""); }
+    public boolean delete() { return change0(0, path, ""); }
+    public void deleteOnExit() {}
+    public boolean mkdir() { return change0(1, path, ""); }
+    public boolean mkdirs() { if (exists()) return false; File p = getParentFile(); if (p != null && !p.exists()) p.mkdirs(); return mkdir(); }
+    public boolean renameTo(File f) { return change0(2, path, f.path); }
+    public boolean createNewFile() throws IOException { if (exists()) return false; new FileOutputStream(this).close(); return true; }
+    public String[] list() { return list0(path); }
+    public String[] list(FilenameFilter f) { String[] l = list(); return l == null ? null : Arrays.stream(l).filter(x -> f.accept(this, x)).toArray(String[]::new); }
+    public File[] listFiles() { String[] l = list(); if (l == null) return null; File[] r = new File[l.length]; for (int i = 0; i < r.length; i++) r[i] = new File(this, l[i]); return r; }
+    public File[] listFiles(FilenameFilter f) { File[] l = listFiles(); return l == null ? null : Arrays.stream(l).filter(x -> f.accept(this, x.getName())).toArray(File[]::new); }
+    public File[] listFiles(FileFilter f) { File[] l = listFiles(); return l == null ? null : Arrays.stream(l).filter(f::accept).toArray(File[]::new); }
+    private static int count;
+    public static File createTempFile(String a, String b) throws IOException { return createTempFile(a, b, null); }
+    public static File createTempFile(String a, String b, File d) throws IOException { File f = new File(d == null ? new File("/tmp") : d, a + System.nanoTime() + "_" + ++count + (b == null ? ".tmp" : b)); f.createNewFile(); return f; }
+    public java.nio.file.Path toPath() { return java.nio.file.Path.of(path); }
+    public java.net.URI toURI() { return java.net.URI.create("file:" + getAbsolutePath().replace(" ", "%20") + (isDirectory() ? "/" : "")); }
+    public int compareTo(File f) { return path.compareTo(f.path); }
+    public boolean equals(Object o) { return o instanceof File f && f.path.equals(path); }
+    public int hashCode() { return path.hashCode() ^ 1234321; }
+    public String toString() { return path; }
+}
+//// java/io/FileReader
+package java.io;
+public class FileReader extends InputStreamReader {
+    public FileReader(String p) throws FileNotFoundException { super(new BufferedInputStream(new FileInputStream(p))); }
+    public FileReader(File p) throws FileNotFoundException { this(p.getPath()); }
+}
+//// java/io/RandomAccessFile
+package java.io;
+public class RandomAccessFile implements DataInput, Closeable {
+    private final byte[] all; private int at;
+    public RandomAccessFile(File f, String mode) throws FileNotFoundException { this(f.getPath(), mode); }
+    public RandomAccessFile(String p, String mode) throws FileNotFoundException { if (!mode.equals("r")) throw new UnsupportedOperationException("mode " + mode); try (FileInputStream in = new FileInputStream(p)) { all = in.readAllBytes(); } catch (FileNotFoundException e) { throw e; } catch (IOException e) { throw new FileNotFoundException(p); } }
+    public long length() { return all.length; }
+    public long getFilePointer() { return at; }
+    public void seek(long p) { at = (int) p; }
+    public int read() { return at < all.length ? all[at++] & 255 : -1; }
+    public int read(byte[] b, int off, int n) { if (at >= all.length) return -1; int k = Math.min(n, all.length - at); System.arraycopy(all, at, b, off, k); at += k; return k; }
+    public int read(byte[] b) { return read(b, 0, b.length); }
+    private int need() throws IOException { int c = read(); if (c < 0) throw new EOFException(); return c; }
+    public void readFully(byte[] b) throws IOException { readFully(b, 0, b.length); }
+    public void readFully(byte[] b, int off, int n) throws IOException { if (n > 0 && read(b, off, n) < n) throw new EOFException(); }
+    public int skipBytes(int n) { n = Math.min(n, all.length - at); at += n; return n; }
+    public boolean readBoolean() throws IOException { return need() != 0; }
+    public byte readByte() throws IOException { return (byte) need(); }
+    public int readUnsignedByte() throws IOException { return need(); }
+    public short readShort() throws IOException { return (short) (need() << 8 | need()); }
+    public int readUnsignedShort() throws IOException { return need() << 8 | need(); }
+    public char readChar() throws IOException { return (char) readUnsignedShort(); }
+    public int readInt() throws IOException { return readUnsignedShort() << 16 | readUnsignedShort(); }
+    public long readLong() throws IOException { return (long) readInt() << 32 | readInt() & 0xffffffffL; }
+    public float readFloat() throws IOException { return Float.intBitsToFloat(readInt()); }
+    public double readDouble() throws IOException { return Double.longBitsToDouble(readLong()); }
+    public String readLine() { StringBuilder b = new StringBuilder(); int c = read(); if (c < 0) return null; for (; c >= 0 && c != 10; c = read()) if (c != 13) b.append((char) c); return b.toString(); }
+    public String readUTF() throws IOException { byte[] b = new byte[readUnsignedShort()]; readFully(b); return new String(b); }
+    public java.nio.channels.FileChannel getChannel() { return new java.nio.channels.FileChannel(all); }
+    public void close() {}
+}
+//// java/nio/channels/FileChannel
+package java.nio.channels;
+public class FileChannel implements java.io.Closeable {
+    public static class MapMode { public static final MapMode READ_ONLY = new MapMode(); }
+    private final byte[] all;
+    public FileChannel(byte[] b) { all = b; }
+    public long size() { return all.length; }
+    public java.nio.ByteBuffer map(MapMode m, long at, long n) { return java.nio.ByteBuffer.wrap(all).slice((int) at, (int) n); }
+    public int read(java.nio.ByteBuffer b, long at) { int n = (int) Math.min(b.remaining(), all.length - at); if (n <= 0) return -1; b.put(all, (int) at, n); return n; }
+    public void close() {}
+}
+//// java/nio/file/Path
+package java.nio.file;
+public final class Path implements Comparable<Path> {
+    private final String p;
+    private Path(String s) { p = s; }
+    public static Path of(String a, String... more) { StringBuilder b = new StringBuilder(a); for (String s : more) if (!s.isEmpty()) b.append(b.length() == 0 ? "" : "/").append(s); return new Path(new java.io.File(b.toString()).getPath()); }
+    public static Path of(java.net.URI u) { return of(u.getPath()); }
+    public Path resolve(String s) { return s.isEmpty() ? this : s.startsWith("/") || p.isEmpty() ? of(s) : of(p, s); }
+    public Path resolve(Path s) { return resolve(s.p); }
+    public Path resolveSibling(String s) { Path q = getParent(); return q == null ? of(s) : q.resolve(s); }
+    public Path getParent() { String q = toFile().getParent(); return q == null ? null : new Path(q); }
+    public Path getFileName() { return new Path(toFile().getName()); }
+    public Path toAbsolutePath() { return new Path(toFile().getAbsolutePath()); }
+    public boolean isAbsolute() { return p.startsWith("/"); }
+    public boolean startsWith(Path q) { return p.equals(q.p) || p.startsWith(q.p + "/"); }
+    public boolean endsWith(String s) { return p.equals(s) || p.endsWith("/" + s); }
+    public Path normalize() { java.util.ArrayDeque<String> d = new java.util.ArrayDeque<>(); for (String s : p.split("/")) if (s.equals("..") && !d.isEmpty()) d.removeLast(); else if (!s.isEmpty() && !s.equals(".")) d.add(s); return new Path((isAbsolute() ? "/" : "") + String.join("/", d)); }
+    public java.io.File toFile() { return new java.io.File(p); }
+    public java.net.URI toUri() { return toFile().toURI(); }
+    public int compareTo(Path q) { return p.compareTo(q.p); }
+    public boolean equals(Object o) { return o instanceof Path q && q.p.equals(p); }
+    public int hashCode() { return p.hashCode(); }
+    public String toString() { return p; }
+}
+//// java/nio/file/Paths
+package java.nio.file;
+public final class Paths { public static Path get(String a, String... b) { return Path.of(a, b); } public static Path get(java.net.URI u) { return Path.of(u); } }
+//// java/nio/file/NoSuchFileException
+package java.nio.file;
+public class NoSuchFileException extends java.io.IOException { public NoSuchFileException(String s) { super(s); } }
+//// java/nio/file/OpenOption
+package java.nio.file;
+public interface OpenOption {}
+//// java/nio/file/CopyOption
+package java.nio.file;
+public interface CopyOption {}
+//// java/nio/file/StandardOpenOption
+package java.nio.file;
+public enum StandardOpenOption implements OpenOption { READ, WRITE, APPEND, TRUNCATE_EXISTING, CREATE, CREATE_NEW }
+//// java/nio/file/LinkOption
+package java.nio.file;
+public enum LinkOption implements OpenOption, CopyOption { NOFOLLOW_LINKS }
+//// java/nio/file/Files
+package java.nio.file;
+import java.io.*;
+import java.util.*;
+import java.util.stream.Stream;
+public final class Files {
+    private static boolean append(OpenOption[] o) { for (OpenOption x : o) if (x == StandardOpenOption.APPEND) return true; return false; }
+    public static InputStream newInputStream(Path p, OpenOption... o) throws IOException { if (!exists(p)) throw new NoSuchFileException(p.toString()); return new FileInputStream(p.toString()); }
+    public static OutputStream newOutputStream(Path p, OpenOption... o) throws IOException { return new FileOutputStream(p.toString(), append(o)); }
+    public static BufferedReader newBufferedReader(Path p) throws IOException { return new BufferedReader(new InputStreamReader(new BufferedInputStream(newInputStream(p)))); }
+    public static BufferedReader newBufferedReader(Path p, java.nio.charset.Charset c) throws IOException { return newBufferedReader(p); }
+    public static byte[] readAllBytes(Path p) throws IOException { try (InputStream in = newInputStream(p)) { return in.readAllBytes(); } }
+    public static String readString(Path p) throws IOException { return new String(readAllBytes(p)); }
+    public static List<String> readAllLines(Path p) throws IOException { return readString(p).lines().toList(); }
+    public static Stream<String> lines(Path p) throws IOException { return readString(p).lines(); }
+    public static Path write(Path p, byte[] b, OpenOption... o) throws IOException { try (OutputStream out = newOutputStream(p, o)) { out.write(b, 0, b.length); } return p; }
+    public static Path write(Path p, Iterable<? extends CharSequence> l, OpenOption... o) throws IOException { StringBuilder b = new StringBuilder(); for (CharSequence s : l) b.append(s).append('\n'); return write(p, b.toString().getBytes(), o); }
+    public static Path writeString(Path p, CharSequence s, OpenOption... o) throws IOException { return write(p, s.toString().getBytes(), o); }
+    public static boolean exists(Path p, LinkOption... o) { return p.toFile().exists(); }
+    public static boolean notExists(Path p, LinkOption... o) { return !exists(p); }
+    public static boolean isDirectory(Path p, LinkOption... o) { return p.toFile().isDirectory(); }
+    public static boolean isRegularFile(Path p, LinkOption... o) { return p.toFile().isFile(); }
+    public static boolean isReadable(Path p) { return p.toFile().canRead(); }
+    public static boolean isExecutable(Path p) { return p.toFile().canExecute(); }
+    public static long size(Path p) throws IOException { if (!exists(p)) throw new NoSuchFileException(p.toString()); return p.toFile().length(); }
+    public static void delete(Path p) throws IOException { if (!p.toFile().delete()) throw new NoSuchFileException(p.toString()); }
+    public static boolean deleteIfExists(Path p) { return p.toFile().delete(); }
+    public static Path createDirectory(Path p) throws IOException { if (!p.toFile().mkdir()) throw new IOException(p.toString()); return p; }
+    public static Path createDirectories(Path p) throws IOException { p.toFile().mkdirs(); return p; }
+    public static Path createTempDirectory(String n) throws IOException { return createDirectory(Path.of("/tmp/" + n + System.nanoTime())); }
+    public static Path createTempFile(String a, String b) throws IOException { return File.createTempFile(a, b).toPath(); }
+    public static Stream<Path> list(Path p) throws IOException { String[] l = p.toFile().list(); if (l == null) throw new NoSuchFileException(p.toString()); return Arrays.stream(l).map(p::resolve); }
+}
+//// java/lang/ProcessBuilder
+package java.lang;
+import java.io.File;
+import java.util.*;
+public final class ProcessBuilder {
+    public static class Redirect { final String to; final boolean append; Redirect(String t, boolean a) { to = t; append = a; } public static final Redirect INHERIT = new Redirect(null, false), DISCARD = new Redirect("/dev/null", false); public static Redirect to(File f) { return new Redirect(f.getPath(), false); } public static Redirect appendTo(File f) { return new Redirect(f.getPath(), true); } }
+    private final List<String> command; private File dir; private boolean merge; private String out, err;
+    static native int start0(String[] c, String dir, String out, String err, boolean merge);
+    static native int wait0(int pid, boolean now);
+    static native void kill0(int pid);
+    static native int pid0();
+    public ProcessBuilder(String... c) { command = new ArrayList<>(Arrays.asList(c)); }
+    public ProcessBuilder(List<String> c) { command = c; }
+    public List<String> command() { return command; }
+    public ProcessBuilder directory(File d) { dir = d; return this; }
+    public ProcessBuilder redirectErrorStream(boolean b) { merge = b; return this; }
+    public ProcessBuilder redirectOutput(File f) { out = f.getPath(); return this; }
+    public ProcessBuilder redirectOutput(Redirect r) { out = r.to; return this; }
+    public ProcessBuilder redirectError(File f) { err = f.getPath(); return this; }
+    public ProcessBuilder redirectError(Redirect r) { err = r.to; return this; }
+    public ProcessBuilder inheritIO() { out = err = null; return this; }
+    public Process start() throws java.io.IOException {
+        int pid = start0(command.toArray(new String[0]), dir == null ? null : dir.getPath(), out, err, merge);
+        if (pid < 0) throw new java.io.IOException("Cannot run program \"" + command.get(0) + "\"");
+        return new Process(pid);
+    }
+}
+//// java/lang/Process
+package java.lang;
+public class Process {
+    private final int pid; private int code = -1;
+    Process(int p) { pid = p; }
+    public long pid() { return pid; }
+    public int waitFor() throws InterruptedException { while (code < 0) { code = ProcessBuilder.wait0(pid, true); if (code < 0) Thread.sleep(2); } return code; }
+    public boolean waitFor(long n, java.util.concurrent.TimeUnit u) throws InterruptedException { long end = System.nanoTime() + u.toNanos(n); while (isAlive()) { if (System.nanoTime() > end) return false; Thread.sleep(2); } return true; }
+    public boolean isAlive() { if (code < 0) code = ProcessBuilder.wait0(pid, true); return code < 0; }
+    public int exitValue() { if (isAlive()) throw new IllegalThreadStateException("process has not exited"); return code; }
+    public void destroy() { ProcessBuilder.kill0(pid); }
+}
+//// java/lang/ProcessHandle
+package java.lang;
+public class ProcessHandle { public static ProcessHandle current() { return new ProcessHandle(); } public long pid() { return ProcessBuilder.pid0(); } }
+//// java/lang/foreign/ValueLayout
+package java.lang.foreign;
+public class ValueLayout implements MemoryLayout {
+    public static final class OfFloat extends ValueLayout { OfFloat() { super('F', 4); } }
+    public static final class OfInt extends ValueLayout { OfInt() { super('I', 4); } }
+    public static final class OfLong extends ValueLayout { OfLong() { super('J', 8); } }
+    public static final class OfDouble extends ValueLayout { OfDouble() { super('D', 8); } }
+    public static final class OfByte extends ValueLayout { OfByte() { super('B', 1); } }
+    final char kind; final int size;
+    ValueLayout(char k, int s) { kind = k; size = s; }
+    public long byteSize() { return size; }
+    public static final OfFloat JAVA_FLOAT = new OfFloat();
+    public static final OfInt JAVA_INT = new OfInt();
+    public static final OfLong JAVA_LONG = new OfLong();
+    public static final OfDouble JAVA_DOUBLE = new OfDouble();
+    public static final OfByte JAVA_BYTE = new OfByte();
+    public static final ValueLayout ADDRESS = new ValueLayout('A', 8);
+}
+//// java/lang/foreign/MemoryLayout
+package java.lang.foreign;
+public interface MemoryLayout { long byteSize(); }
+//// java/lang/foreign/SegmentAllocator
+package java.lang.foreign;
+public interface SegmentAllocator { MemorySegment allocate(long n); default MemorySegment allocate(MemoryLayout l, long n) { return allocate(l.byteSize() * n); } default MemorySegment allocate(MemoryLayout l) { return allocate(l.byteSize()); } default MemorySegment allocateFrom(String s) { byte[] b = s.getBytes(); MemorySegment m = allocate(b.length + 1); for (int i = 0; i < b.length; i++) m.set(ValueLayout.JAVA_BYTE, i, b[i]); return m; } }
+//// java/lang/foreign/Arena
+package java.lang.foreign;
+public class Arena implements SegmentAllocator, AutoCloseable {
+    public MemorySegment allocate(long n, long align) { return allocate(n); }
+    private static final Arena all = new Arena();
+    public static Arena global() { return all; }
+    public static Arena ofAuto() { return all; }
+    public static Arena ofConfined() { return new Arena(); }
+    public static Arena ofShared() { return new Arena(); }
+    private final java.util.ArrayList<Long> taken = new java.util.ArrayList<>();
+    public MemorySegment allocate(long n) { long p = MemorySegment.U.allocateMemory(n); if (this != all) taken.add(p); return new MemorySegment(p, n); }
+    public void close() { for (long p : taken) MemorySegment.U.freeMemory(p); taken.clear(); }
+}
+//// java/lang/foreign/MemorySegment
+package java.lang.foreign;
+public final class MemorySegment {
+    static final jdk.internal.misc.Unsafe U = jdk.internal.misc.Unsafe.getUnsafe();
+    public static final MemorySegment NULL = new MemorySegment(0, 0);
+    private final long p, size;
+    MemorySegment(long p, long n) { this.p = p; size = n; }
+    public static MemorySegment ofAddress(long a) { return new MemorySegment(a, 0); }
+    public MemorySegment reinterpret(long n) { return new MemorySegment(p, n); }
+    public long address() { return p; }
+    public long byteSize() { return size; }
+    private long spot(long at, int n) { if (at < 0 || at > size - n) throw new IndexOutOfBoundsException("Out of bound access on segment: " + at); return p + at; }
+    public float get(ValueLayout.OfFloat l, long at) { return U.getFloat(null, spot(at, 4)); }
+    public void set(ValueLayout.OfFloat l, long at, float v) { U.putFloat(null, spot(at, 4), v); }
+    public float getAtIndex(ValueLayout.OfFloat l, long i) { return get(l, i * 4); }
+    public void setAtIndex(ValueLayout.OfFloat l, long i, float v) { set(l, i * 4, v); }
+    public int get(ValueLayout.OfInt l, long at) { return U.getInt(null, spot(at, 4)); }
+    public void set(ValueLayout.OfInt l, long at, int v) { U.putInt(null, spot(at, 4), v); }
+    public int getAtIndex(ValueLayout.OfInt l, long i) { return get(l, i * 4); }
+    public void setAtIndex(ValueLayout.OfInt l, long i, int v) { set(l, i * 4, v); }
+    public long get(ValueLayout.OfLong l, long at) { return U.getLong(null, spot(at, 8)); }
+    public void set(ValueLayout.OfLong l, long at, long v) { U.putLong(null, spot(at, 8), v); }
+    public long getAtIndex(ValueLayout.OfLong l, long i) { return get(l, i * 8); }
+    public void setAtIndex(ValueLayout.OfLong l, long i, long v) { set(l, i * 8, v); }
+    public double get(ValueLayout.OfDouble l, long at) { return U.getDouble(null, spot(at, 8)); }
+    public void set(ValueLayout.OfDouble l, long at, double v) { U.putDouble(null, spot(at, 8), v); }
+    public double getAtIndex(ValueLayout.OfDouble l, long i) { return get(l, i * 8); }
+    public void setAtIndex(ValueLayout.OfDouble l, long i, double v) { set(l, i * 8, v); }
+    public byte get(ValueLayout.OfByte l, long at) { return U.getByte(null, spot(at, 1)); }
+    public void set(ValueLayout.OfByte l, long at, byte v) { U.putByte(null, spot(at, 1), v); }
+    public byte getAtIndex(ValueLayout.OfByte l, long i) { return get(l, i * 1); }
+    public void setAtIndex(ValueLayout.OfByte l, long i, byte v) { set(l, i * 1, v); }
+}
+//// java/lang/foreign/FunctionDescriptor
+package java.lang.foreign;
+public final class FunctionDescriptor {
+    final ValueLayout result; final MemoryLayout[] params;
+    private FunctionDescriptor(ValueLayout r, MemoryLayout[] p) { result = r; params = p; }
+    public static FunctionDescriptor of(MemoryLayout r, MemoryLayout... p) { return new FunctionDescriptor((ValueLayout) r, p); }
+    public static FunctionDescriptor ofVoid(MemoryLayout... p) { return new FunctionDescriptor(null, p); }
+}
+//// java/lang/foreign/SymbolLookup
+package java.lang.foreign;
+public final class SymbolLookup {
+    private final long lib;
+    private SymbolLookup(long l) { lib = l; }
+    public static SymbolLookup libraryLookup(java.nio.file.Path p, Arena a) { return libraryLookup(p.toAbsolutePath().toString(), a); }
+    public static SymbolLookup libraryLookup(String n, Arena a) { long l = Linker.open0(n); if (l == 0) throw new IllegalArgumentException("Cannot open library: " + n); return new SymbolLookup(l); }
+    public java.util.Optional<MemorySegment> find(String n) { long p = Linker.find0(lib, n); return p == 0 ? java.util.Optional.empty() : java.util.Optional.of(MemorySegment.ofAddress(p)); }
+}
+//// java/lang/foreign/Linker
+package java.lang.foreign;
+import java.lang.invoke.MethodHandle;
+public final class Linker {
+    public interface Option {}
+    private static final Linker one = new Linker();
+    static native long open0(String n);
+    static native long find0(long lib, String n);
+    static native long call0(long f, long[] ints, double[] floats, int kind);
+    public static Linker nativeLinker() { return one; }
+    public MethodHandle downcallHandle(MemorySegment f, FunctionDescriptor d, Option... o) {
+        return new MethodHandle() {
+            public Object invokeWithArguments(Object... a) {
+                long[] in = new long[6]; double[] fl = new double[8];
+                int i = 0, k = 0;
+                if (a.length != d.params.length) throw new IllegalArgumentException("expected " + d.params.length + " arguments, not " + a.length);
+                for (int n = 0; n < a.length; n++) switch (((ValueLayout) d.params[n]).kind) {
+                    case 'F' -> fl[k++] = Double.longBitsToDouble(Float.floatToRawIntBits(((Number) a[n]).floatValue()) & 0xffffffffL);
+                    case 'D' -> fl[k++] = ((Number) a[n]).doubleValue();
+                    case 'A' -> in[i++] = ((MemorySegment) a[n]).address();
+                    default -> in[i++] = ((Number) a[n]).longValue();
+                }
+                char r = d.result == null ? 'V' : d.result.kind;
+                long v = call0(f.address(), in, fl, r);
+                return switch (r) { case 'V' -> null; case 'I' -> (Object) (int) v; case 'B' -> (byte) v; case 'F' -> Float.intBitsToFloat((int) v); case 'D' -> Double.longBitsToDouble(v); case 'A' -> MemorySegment.ofAddress(v); default -> v; };
+            }
+        };
+    }
+}
+//// java/util/ServiceLoader
+package java.util;
+public final class ServiceLoader<S> implements Iterable<S> {
+    public static <T> ServiceLoader<T> load(Class<T> c) { return new ServiceLoader<>(); }
+    public static <T> ServiceLoader<T> load(Class<T> c, ClassLoader l) { return new ServiceLoader<>(); }
+    public static <T> ServiceLoader<T> loadInstalled(Class<T> c) { return new ServiceLoader<>(); }
+    public static <T> ServiceLoader<T> load(Module m, Class<T> c) { return new ServiceLoader<>(); }
+    public Iterator<S> iterator() { return Collections.emptyIterator(); }
+    public Optional<S> findFirst() { return Optional.empty(); }
+}
+//// java/util/ResourceBundle
+package java.util;
+public abstract class ResourceBundle {
+    protected ResourceBundle parent;
+    public static ResourceBundle getBundle(String n) {
+        byte[] b = ClassLoader.bytesOf(n.replace('.', '/') + ".properties");
+        if (b == null) throw new MissingResourceException("Can't find bundle for base name " + n, n, "");
+        Properties p = new Properties();
+        try { p.load(new java.io.ByteArrayInputStream(b)); } catch (java.io.IOException e) {}
+        return new ResourceBundle() { protected Object handleGetObject(String k) { return p.getProperty(k); } public Enumeration<String> getKeys() { return (Enumeration) p.propertyNames(); } };
+    }
+    public static ResourceBundle getBundle(String n, Locale l) { return getBundle(n); }
+    public static ResourceBundle getBundle(String n, Locale l, ClassLoader c) { return getBundle(n); }
+    public static ResourceBundle getBundle(String n, Module m) { return getBundle(n); }
+    public static ResourceBundle getBundle(String n, Locale l, Module m) { return getBundle(n); }
+    protected abstract Object handleGetObject(String k);
+    public abstract Enumeration<String> getKeys();
+    protected void setParent(ResourceBundle p) { parent = p; }
+    public final Object getObject(String k) { Object o = handleGetObject(k); if (o == null && parent != null) o = parent.getObject(k); if (o == null) throw new MissingResourceException("Can't find resource for key " + k, getClass().getName(), k); return o; }
+    public final String getString(String k) { return (String) getObject(k); }
+    public boolean containsKey(String k) { return handleGetObject(k) != null; }
+    public Locale getLocale() { return Locale.ROOT; }
+}
+//// java/text/Bidi
+package java.text;
+/** Text from left to right only. */
+public final class Bidi {
+    public static final int DIRECTION_LEFT_TO_RIGHT = 0, DIRECTION_RIGHT_TO_LEFT = 1, DIRECTION_DEFAULT_LEFT_TO_RIGHT = -2, DIRECTION_DEFAULT_RIGHT_TO_LEFT = -1;
+    private final int n;
+    public Bidi(String s, int flags) { n = s.length(); }
+    public Bidi(char[] t, int at, byte[] e, int eat, int n, int flags) { this.n = n; }
+    public static boolean requiresBidi(char[] t, int a, int b) { return false; }
+    public static void reorderVisually(byte[] l, int a, Object[] o, int b, int n) {}
+    public int getLength() { return n; }
+    public int getRunCount() { return 1; }
+    public int getRunLevel(int r) { return 0; }
+    public int getRunStart(int r) { return 0; }
+    public int getRunLimit(int r) { return n; }
+    public int getLevelAt(int i) { return 0; }
+    public int getBaseLevel() { return 0; }
+    public boolean baseIsLeftToRight() { return true; }
+    public boolean isLeftToRight() { return true; }
+    public boolean isRightToLeft() { return false; }
+    public boolean isMixed() { return false; }
+}
+//// java/text/BreakIterator
+package java.text;
+/** Breaks at spaces, and between characters. */
+public final class BreakIterator implements Cloneable {
+    public static final int DONE = -1;
+    private final int kind; private String s = ""; private int at;
+    private BreakIterator(int k) { kind = k; }
+    public static BreakIterator getWordInstance() { return new BreakIterator(1); }
+    public static BreakIterator getLineInstance() { return new BreakIterator(2); }
+    public static BreakIterator getCharacterInstance() { return new BreakIterator(0); }
+    public static BreakIterator getSentenceInstance() { return new BreakIterator(3); }
+    public static BreakIterator getWordInstance(java.util.Locale l) { return getWordInstance(); }
+    public static BreakIterator getLineInstance(java.util.Locale l) { return getLineInstance(); }
+    public static BreakIterator getCharacterInstance(java.util.Locale l) { return getCharacterInstance(); }
+    public void setText(String t) { s = t; at = 0; }
+    public void setText(CharacterIterator c) { StringBuilder b = new StringBuilder(); for (char x = c.first(); x != CharacterIterator.DONE; x = c.next()) b.append(x); setText(b.toString()); }
+    public int first() { return at = 0; }
+    public int last() { return at = s.length(); }
+    public int current() { return at; }
+    public boolean isBoundary(int i) {
+        if (i <= 0 || i >= s.length()) return true;
+        char a = s.charAt(i - 1), b = s.charAt(i);
+        if (Character.isLowSurrogate(b) || Character.getType(b) == Character.NON_SPACING_MARK) return false;
+        return switch (kind) { case 0 -> true; case 1 -> Character.isLetterOrDigit(a) != Character.isLetterOrDigit(b) || !Character.isLetterOrDigit(a); case 2 -> (Character.isWhitespace(a) || a == '-') && !Character.isWhitespace(b); default -> ".!?".indexOf(a) >= 0; };
+    }
+    public int next() { if (at >= s.length()) return DONE; do at++; while (!isBoundary(at)); return at; }
+    public int previous() { if (at <= 0) return DONE; do at--; while (!isBoundary(at)); return at; }
+    public int following(int i) { if (i >= s.length()) { at = s.length(); return DONE; } at = i; return next(); }
+    public int preceding(int i) { if (i <= 0) { at = 0; return DONE; } at = i; return previous(); }
+    public Object clone() { BreakIterator b = new BreakIterator(kind); b.s = s; b.at = at; return b; }
+}
+//// java/awt/image/BufferedImage
+package java.awt.image;
+public class BufferedImage {
+    public static final int TYPE_INT_RGB = 1, TYPE_INT_ARGB = 2;
+    private final int w, h, type; private final int[] p;
+    public BufferedImage(int w, int h, int t) { this.w = w; this.h = h; type = t; p = new int[w * h]; }
+    public int getWidth() { return w; }
+    public int getHeight() { return h; }
+    public int getType() { return type; }
+    public int getRGB(int x, int y) { return type == 1 ? p[y * w + x] | 0xff000000 : p[y * w + x]; }
+    public void setRGB(int x, int y, int v) { p[y * w + x] = v; }
+}
+//// javax/imageio/ImageIO
+package javax.imageio;
+import java.io.*;
+import java.awt.image.BufferedImage;
+public final class ImageIO {
+    private static int[] table;
+    private static void chunk(OutputStream o, String kind, byte[] d) throws IOException {
+        if (table == null) { table = new int[256]; for (int i = 0; i < 256; i++) { int c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xedb88320 ^ c >>> 1 : c >>> 1; table[i] = c; } }
+        int c = -1;
+        for (int i = 0; i < 4; i++) c = table[(c ^ kind.charAt(i)) & 255] ^ c >>> 8;
+        for (byte b : d) c = table[(c ^ b) & 255] ^ c >>> 8;
+        word(o, d.length); o.write(kind.getBytes()); o.write(d); word(o, ~c);
+    }
+    private static void word(OutputStream o, int v) throws IOException { o.write(new byte[] {(byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v}); }
+    /** PNG, stored without compression */
+    public static boolean write(BufferedImage m, String format, File f) throws IOException {
+        if (!format.equalsIgnoreCase("png")) return false;
+        int w = m.getWidth(), h = m.getHeight(), n = m.getType() == 1 ? 3 : 4, a = 1, b = 0;
+        byte[] raw = new byte[(w * n + 1) * h];
+        for (int y = 0, k = 0; y < h; y++) { k++; for (int x = 0; x < w; x++) { int v = m.getRGB(x, y); raw[k++] = (byte) (v >> 16); raw[k++] = (byte) (v >> 8); raw[k++] = (byte) v; if (n == 4) raw[k++] = (byte) (v >> 24); } }
+        for (byte x : raw) { a = (a + (x & 255)) % 65521; b = (b + a) % 65521; }
+        ByteArrayOutputStream z = new ByteArrayOutputStream();
+        z.write(0x78); z.write(1);
+        for (int i = 0; i < raw.length; i += 65535) { int k = Math.min(65535, raw.length - i); z.write(i + k == raw.length ? 1 : 0); z.write(k & 255); z.write(k >> 8); z.write(~k & 255); z.write(~k >> 8 & 255); z.write(raw, i, k); }
+        word(z, b << 16 | a);
+        try (OutputStream o = new FileOutputStream(f)) {
+            o.write(new byte[] {(byte) 137, 80, 78, 71, 13, 10, 26, 10});
+            ByteArrayOutputStream d = new ByteArrayOutputStream();
+            word(d, w); word(d, h); d.write(8); d.write(n == 3 ? 2 : 6); d.write(0); d.write(0); d.write(0);
+            chunk(o, "IHDR", d.toByteArray()); chunk(o, "IDAT", z.toByteArray()); chunk(o, "IEND", new byte[0]);
+        }
+        return true;
+    }
+}
+//// javax/sound/sampled/AudioFormat
+package javax.sound.sampled;
+public class AudioFormat { final int rate, bits, channels; public AudioFormat(float r, int b, int c, boolean signed, boolean big) { rate = (int) r; bits = b; channels = c; if (b != 16 || !signed || big) throw new IllegalArgumentException("only signed 16 bit"); } }
+//// javax/sound/sampled/LineUnavailableException
+package javax.sound.sampled;
+public class LineUnavailableException extends Exception { public LineUnavailableException(String s) { super(s); } }
+//// javax/sound/sampled/AudioSystem
+package javax.sound.sampled;
+public class AudioSystem { public static SourceDataLine getSourceDataLine(AudioFormat f) throws LineUnavailableException { return new SourceDataLine(); } }
+//// javax/sound/sampled/SourceDataLine
+package javax.sound.sampled;
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+/** By SDL2, which is asked for when a line is opened. */
+public class SourceDataLine implements AutoCloseable {
+    private static MethodHandle queue, queued, pause, clear, shut;
+    private MemorySegment buffer; private int device, size;
+    private static MethodHandle of(SymbolLookup l, String n, MemoryLayout r, MemoryLayout... p) { return Linker.nativeLinker().downcallHandle(l.find(n).orElseThrow(), r == null ? FunctionDescriptor.ofVoid(p) : FunctionDescriptor.of(r, p)); }
+    private static int call(MethodHandle h, Object... a) { try { Object r = h.invokeWithArguments(a); return r == null ? 0 : (Integer) r; } catch (Throwable t) { throw new IllegalStateException(t); } }
+    public void open(AudioFormat f, int bytes) throws LineUnavailableException {
+        try {
+            SymbolLookup l = SymbolLookup.libraryLookup("libSDL2-2.0.so.0", Arena.global());
+            ValueLayout i = ValueLayout.JAVA_INT, a = ValueLayout.ADDRESS;
+            if (call(of(l, "SDL_InitSubSystem", i, i), 0x10) != 0) throw new LineUnavailableException("no sound");
+            queue = of(l, "SDL_QueueAudio", i, i, a, i); queued = of(l, "SDL_GetQueuedAudioSize", i, i); pause = of(l, "SDL_PauseAudioDevice", null, i, i); clear = of(l, "SDL_ClearQueuedAudio", null, i); shut = of(l, "SDL_CloseAudioDevice", null, i);
+            MemorySegment want = Arena.global().allocate(64);
+            want.set(ValueLayout.JAVA_INT, 0, f.rate); want.set(ValueLayout.JAVA_INT, 4, 0x8010 | f.channels << 16); want.set(ValueLayout.JAVA_INT, 8, 1024);
+            device = call(of(l, "SDL_OpenAudioDevice", i, a, i, a, a, i), MemorySegment.NULL, 0, want, MemorySegment.NULL, 0);
+        } catch (IllegalArgumentException | java.util.NoSuchElementException e) { throw new LineUnavailableException(e.toString()); }
+        if (device == 0) throw new LineUnavailableException("no sound device");
+        size = bytes; buffer = Arena.global().allocate(bytes);
+    }
+    public int getBufferSize() { return size; }
+    public int available() { return Math.max(0, size - call(queued, device)); }
+    public void start() { call(pause, device, 0); }
+    public void stop() { call(pause, device, 1); }
+    public void flush() { call(clear, device); }
+    public void drain() { while (call(queued, device) > 0) nap(); }
+    private static void nap() { try { Thread.sleep(3); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+    public int write(byte[] b, int off, int n) {
+        for (int k = 0; k < n; ) {
+            int m = Math.min(n - k, available() & ~3);
+            if (m <= 0) { if (Thread.currentThread().isInterrupted()) return k; nap(); continue; }
+            jdk.internal.misc.Unsafe.getUnsafe().copyMemory(b, 16 + off + k, null, buffer.address(), m);
+            call(queue, device, buffer, m);
+            k += m;
+        }
+        return n;
+    }
+    public void close() { if (device != 0) call(shut, device); device = 0; }
+}
+//// java/nio/charset/IllegalCharsetNameException
+package java.nio.charset;
+public class IllegalCharsetNameException extends IllegalArgumentException { public IllegalCharsetNameException(String s) { super(s); } }
+//// java/nio/charset/UnsupportedCharsetException
+package java.nio.charset;
+public class UnsupportedCharsetException extends IllegalArgumentException { public UnsupportedCharsetException(String s) { super(s); } }
+//// java/io/OutputStreamWriter
+package java.io;
+public class OutputStreamWriter extends Writer {
+    private final OutputStream out;
+    public OutputStreamWriter(OutputStream o) { out = o; }
+    public OutputStreamWriter(OutputStream o, String c) { out = o; }
+    public OutputStreamWriter(OutputStream o, java.nio.charset.Charset c) { out = o; }
+    public void write(char[] b, int off, int n) throws IOException { byte[] u = new String(b, off, n).getBytes(); out.write(u, 0, u.length); }
+    public void flush() throws IOException { out.flush(); }
+    public void close() throws IOException { out.close(); }
+}
+//// java/net/URI
+package java.net;
+public final class URI implements Comparable<URI> {
+    private final String s, scheme, rest, path, query, fragment, host;
+    public URI(String t) throws URISyntaxException {
+        s = t;
+        int f = t.indexOf('#');
+        fragment = f < 0 ? null : t.substring(f + 1);
+        if (f >= 0) t = t.substring(0, f);
+        int c = t.indexOf(':'), q = t.indexOf('/');
+        scheme = c > 0 && (q < 0 || c < q) ? t.substring(0, c) : null;
+        String r = scheme == null ? t : t.substring(c + 1);
+        rest = r;
+        int k = r.indexOf('?');
+        query = k < 0 ? null : r.substring(k + 1);
+        if (k >= 0) r = r.substring(0, k);
+        if (r.startsWith("//")) { int e = r.indexOf('/', 2); host = e < 0 ? r.substring(2) : r.substring(2, e); r = e < 0 ? "" : r.substring(e); } else host = null;
+        path = scheme != null && !r.startsWith("/") && !r.isEmpty() ? null : r;
+        if (t.indexOf(' ') >= 0) throw new URISyntaxException(t, "Illegal character");
+    }
+    public static URI create(String s) { try { return new URI(s); } catch (URISyntaxException e) { throw new IllegalArgumentException(e.getMessage(), e); } }
+    public String getScheme() { return scheme; }
+    public String getSchemeSpecificPart() { return rest; }
+    public String getHost() { return host == null || host.isEmpty() ? null : host; }
+    public String getPath() { return path == null || path.indexOf('%') < 0 ? path : URLDecoder.decode(path.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8); }
+    public String getRawPath() { return path; }
+    public String getQuery() { return query; }
+    public String getFragment() { return fragment; }
+    public boolean isAbsolute() { return scheme != null; }
+    public boolean isOpaque() { return path == null; }
+    public URL toURL() throws MalformedURLException { return new URL(s); }
+    public URI resolve(String t) { URI u = create(t); return u.isAbsolute() || path == null ? u : create(t.startsWith("/") ? s.substring(0, s.length() - path.length()) + t : s.substring(0, s.lastIndexOf('/') + 1) + t); }
+    public URI resolve(URI u) { return resolve(u.s); }
+    public int compareTo(URI u) { return s.compareTo(u.s); }
+    public boolean equals(Object o) { return o instanceof URI u && u.s.equals(s); }
+    public int hashCode() { return s.hashCode(); }
+    public String toString() { return s; }
+}
+//// jdk/internal/util/ByteArray
+package jdk.internal.util;
+public final class ByteArray {
+    private static final jdk.internal.misc.Unsafe U = jdk.internal.misc.Unsafe.getUnsafe();
+    private static long at(byte[] a, int i, int n) { java.util.Objects.checkFromIndexSize(i, n, a.length); return 16 + i; }
+    public static boolean getBoolean(byte[] a, int i) { return a[i] != 0; }
+    public static void setBoolean(byte[] a, int i, boolean v) { a[i] = (byte) (v ? 1 : 0); }
+    public static char getChar(byte[] a, int i) { return Character.reverseBytes(U.getChar(a, at(a, i, 2))); }
+    public static void setChar(byte[] a, int i, char v) { U.putChar(a, at(a, i, 2), Character.reverseBytes(v)); }
+    public static short getShort(byte[] a, int i) { return Short.reverseBytes(U.getShort(a, at(a, i, 2))); }
+    public static void setShort(byte[] a, int i, short v) { U.putShort(a, at(a, i, 2), Short.reverseBytes(v)); }
+    public static int getInt(byte[] a, int i) { return Integer.reverseBytes(U.getInt(a, at(a, i, 4))); }
+    public static void setInt(byte[] a, int i, int v) { U.putInt(a, at(a, i, 4), Integer.reverseBytes(v)); }
+    public static long getLong(byte[] a, int i) { return Long.reverseBytes(U.getLong(a, at(a, i, 8))); }
+    public static void setLong(byte[] a, int i, long v) { U.putLong(a, at(a, i, 8), Long.reverseBytes(v)); }
+    public static int getUnsignedShort(byte[] a, int i) { return getShort(a, i) & 0xffff; }
+    public static void setUnsignedShort(byte[] a, int i, int v) { setShort(a, i, (short) v); }
+    public static float getFloat(byte[] a, int i) { return Float.intBitsToFloat(getInt(a, i)); }
+    public static double getDouble(byte[] a, int i) { return Double.longBitsToDouble(getLong(a, i)); }
+    public static void setFloat(byte[] a, int i, float v) { setInt(a, i, Float.floatToRawIntBits(v)); }
+    public static void setDouble(byte[] a, int i, double v) { setLong(a, i, Double.doubleToRawLongBits(v)); }
+}
+//// jdk/internal/util/ByteArrayLittleEndian
+package jdk.internal.util;
+public final class ByteArrayLittleEndian {
+    private static final jdk.internal.misc.Unsafe U = jdk.internal.misc.Unsafe.getUnsafe();
+    private static long at(byte[] a, int i, int n) { java.util.Objects.checkFromIndexSize(i, n, a.length); return 16 + i; }
+    public static boolean getBoolean(byte[] a, int i) { return a[i] != 0; }
+    public static void setBoolean(byte[] a, int i, boolean v) { a[i] = (byte) (v ? 1 : 0); }
+    public static char getChar(byte[] a, int i) { return (U.getChar(a, at(a, i, 2))); }
+    public static void setChar(byte[] a, int i, char v) { U.putChar(a, at(a, i, 2), (v)); }
+    public static short getShort(byte[] a, int i) { return (U.getShort(a, at(a, i, 2))); }
+    public static void setShort(byte[] a, int i, short v) { U.putShort(a, at(a, i, 2), (v)); }
+    public static int getInt(byte[] a, int i) { return (U.getInt(a, at(a, i, 4))); }
+    public static void setInt(byte[] a, int i, int v) { U.putInt(a, at(a, i, 4), (v)); }
+    public static long getLong(byte[] a, int i) { return (U.getLong(a, at(a, i, 8))); }
+    public static void setLong(byte[] a, int i, long v) { U.putLong(a, at(a, i, 8), (v)); }
+    public static int getUnsignedShort(byte[] a, int i) { return getShort(a, i) & 0xffff; }
+    public static void setUnsignedShort(byte[] a, int i, int v) { setShort(a, i, (short) v); }
+    public static float getFloat(byte[] a, int i) { return Float.intBitsToFloat(getInt(a, i)); }
+    public static double getDouble(byte[] a, int i) { return Double.longBitsToDouble(getLong(a, i)); }
+    public static void setFloat(byte[] a, int i, float v) { setInt(a, i, Float.floatToRawIntBits(v)); }
+    public static void setDouble(byte[] a, int i, double v) { setLong(a, i, Double.doubleToRawLongBits(v)); }
+}
+//// java/nio/charset/Charset
+package java.nio.charset;
+public final class Charset implements Comparable<Charset> {
+    private static final Charset utf8 = new Charset("UTF-8", 0), latin = new Charset("ISO-8859-1", 1), ascii = new Charset("US-ASCII", 2), be = new Charset("UTF-16BE", 3), le = new Charset("UTF-16LE", 4), u16 = new Charset("UTF-16", 5);
+    private final String name; private final int kind;
+    private Charset(String n, int k) { name = n; kind = k; }
+    public static Charset defaultCharset() { return utf8; }
+    private static Charset find(String n) { return switch (n.toUpperCase()) { case "UTF-8", "UTF8" -> utf8; case "ISO-8859-1", "ISO8859_1", "LATIN1", "WINDOWS-1252" -> latin; case "US-ASCII", "ASCII" -> ascii; case "UTF-16BE", "UNICODEBIG" -> be; case "UTF-16LE" -> le; case "UTF-16" -> u16; default -> null; }; }
+    public static Charset forName(String n) { Charset c = find(n); if (c == null) throw new UnsupportedCharsetException(n); return c; }
+    public static boolean isSupported(String n) { return find(n) != null; }
+    public boolean isUtf8() { return kind == 0; }
+    public char[] decode(byte[] b, int off, int n) {
+        if (kind < 3) { char[] c = new char[n]; for (int i = 0; i < n; i++) { int v = b[off + i] & 255; c[i] = kind == 2 && v > 127 ? (char) 0xfffd : (char) v; } return c; }
+        boolean big = kind != 4;
+        if (kind == 5 && n >= 2 && (b[off] & 255) + (b[off + 1] & 255) == 0xfe + 0xff) { big = (b[off] & 255) == 0xfe; off += 2; n -= 2; }
+        char[] c = new char[n / 2];
+        for (int i = 0; i < c.length; i++) { int x = b[off + 2 * i] & 255, y = b[off + 2 * i + 1] & 255; c[i] = (char) (big ? x << 8 | y : y << 8 | x); }
+        return c;
+    }
+    public byte[] encode(char[] v) {
+        if (kind < 3) { byte[] b = new byte[v.length]; for (int i = 0; i < b.length; i++) b[i] = v[i] < (kind == 1 ? 256 : 128) ? (byte) v[i] : (byte) '?'; return b; }
+        int k = kind == 5 ? 2 : 0;
+        byte[] b = new byte[v.length * 2 + k];
+        if (k > 0) { b[0] = (byte) 0xfe; b[1] = (byte) 0xff; }
+        for (int i = 0; i < v.length; i++) { b[k + 2 * i + (kind == 4 ? 1 : 0)] = (byte) (v[i] >> 8); b[k + 2 * i + (kind == 4 ? 0 : 1)] = (byte) v[i]; }
+        return b;
+    }
+    public java.nio.CharBuffer decode(java.nio.ByteBuffer b) { byte[] a = new byte[b.remaining()]; b.get(a); return java.nio.CharBuffer.wrap(new String(a, this).toCharArray()); }
+    public java.nio.ByteBuffer encode(String s) { return java.nio.ByteBuffer.wrap(s.getBytes(this)); }
+    public String name() { return name; }
+    public String displayName() { return name; }
+    public int compareTo(Charset c) { return name.compareTo(c.name); }
+    public String toString() { return name; }
+}
+//// java/nio/charset/StandardCharsets
+package java.nio.charset;
+public final class StandardCharsets {
+    public static final Charset UTF_8 = Charset.defaultCharset(), US_ASCII = Charset.forName("US-ASCII"), ISO_8859_1 = Charset.forName("ISO-8859-1"), UTF_16BE = Charset.forName("UTF-16BE"), UTF_16LE = Charset.forName("UTF-16LE"), UTF_16 = Charset.forName("UTF-16");
+}
+//// java/util/zip/Inflater
+package java.util.zip;
+import java.util.Arrays;
+public class Inflater implements AutoCloseable {
+    private static final class More extends RuntimeException {}   // than there is of the input yet
+    private static final More more = new More();
+    private static final int[] BASE = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}, EXTRA = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0},
+        FAR = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}, ORDER = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+    private final boolean raw;
+    private byte[] in = new byte[0], out = new byte[65536];
+    private int inEnd, outEnd, outAt, step, stored;      // step: 0 header, 1 a block begins, 2 stored, 3 codes, 4 the end of all
+    private long bit, taken; private long given;
+    private boolean last, done;
+    private short[] lit, dist; private static short[] fixedLit, fixedDist;
+    public Inflater() { this(false); }
+    public Inflater(boolean nowrap) { raw = nowrap; }
+    public void setInput(byte[] b) { setInput(b, 0, b.length); }
+    public void setInput(byte[] b, int off, int n) {
+        int from = (int) (bit >> 3), keep = Math.max(0, inEnd - from);
+        if (in.length < keep + n) { byte[] w = new byte[Math.max(keep + n, 2048)]; System.arraycopy(in, from, w, 0, keep); in = w; } else System.arraycopy(in, from, in, 0, keep);
+        System.arraycopy(b, off, in, keep, n);
+        inEnd = keep + n; bit &= 7; given += n;
+    }
+    private int bits(int n) { if (bit + n > (long) inEnd << 3) throw more; int v = 0; for (int i = 0; i < n; i += 8) v |= (in[(int) ((bit + i) >> 3)] & 255) << i; int o = (int) bit & 7; if (o != 0 || n > 24) { long w = 0; int p = (int) (bit >> 3); for (int i = 0; i < 5 && p + i < inEnd; i++) w |= (in[p + i] & 255L) << 8 * i; v = (int) (w >>> o); } bit += n; return n == 32 ? v : v & (1 << n) - 1; }
+    /** Codes by their bits: (symbol << 4 | length) for all that begin with them; the table has all 15 bits. */
+    private static short[] table(int[] len, int from, int n) {
+        int[] count = new int[16], next = new int[16];
+        for (int i = 0; i < n; i++) count[len[from + i]]++;
+        count[0] = 0;
+        int max = 15; while (max > 1 && count[max] == 0) max--;
+        for (int i = 1, c = 0; i < 16; i++) { c = c + count[i - 1] << 1; next[i] = c; }
+        short[] t = new short[1 << max];
+        for (int i = 0; i < n; i++) { int l = len[from + i]; if (l == 0) continue; int c = Integer.reverse(next[l]++) >>> 32 - l; for (; c < t.length; c += 1 << l) t[c] = (short) (i << 4 | l); }
+        return t;
+    }
+    private int symbol(short[] t) throws DataFormatException {
+        int p = (int) (bit >> 3), w = 0;
+        for (int i = 0; i < 3 && p + i < inEnd; i++) w |= (in[p + i] & 255) << 8 * i;
+        int e = t[w >>> ((int) bit & 7) & t.length - 1] & 0xffff, l = e & 15;
+        if (bit + Math.max(l, 1) > (long) inEnd << 3) throw more;
+        if (l == 0) throw new DataFormatException("invalid code");
+        bit += l;
+        return e >>> 4;
+    }
+    private void room(int n) { if (outEnd + n > out.length) { if (outAt > 65536) { int cut = Math.min(outAt, outEnd - 32768); System.arraycopy(out, cut, out, 0, outEnd - cut); outAt -= cut; outEnd -= cut; } if (outEnd + n > out.length) out = Arrays.copyOf(out, Math.max(out.length * 2, outEnd + n)); } }
+    private void run(int want) throws DataFormatException {
+        while (step < 5 && outEnd - outAt < want) {
+            long mark = bit;
+            try {
+                switch (step) {
+                    case 0 -> { if (!raw) { int h = bits(16); if ((h & 15) != 8 || ((h & 255) << 8 | h >> 8) % 31 != 0) throw new DataFormatException("incorrect header check"); } step = 1; }
+                    case 1 -> block();
+                    case 2 -> { int n = Math.min(stored, inEnd - (int) (bit >> 3)); if (n == 0 && stored > 0) throw more; room(n); System.arraycopy(in, (int) (bit >> 3), out, outEnd, n); outEnd += n; bit += (long) n << 3; stored -= n; if (stored == 0) step = last ? 4 : 1; }
+                    case 3 -> {
+                        int s = symbol(lit);
+                        if (s < 256) { room(1); out[outEnd++] = (byte) s; }
+                        else if (s == 256) step = last ? 4 : 1;
+                        else {
+                            int n = BASE[s - 257] + bits(EXTRA[s - 257]), d = symbol(dist), x = d < 4 ? 0 : d / 2 - 1, far = FAR[d] + bits(x);
+                            if (far > outEnd) throw new DataFormatException("invalid distance too far back");
+                            room(n);
+                            for (int i = 0; i < n; i++, outEnd++) out[outEnd] = out[outEnd - far];
+                        }
+                    }
+                    default -> { bit = bit + 7 & ~7L; if (!raw) bits(32); step = 5; done = true; }
+                }
+            } catch (More e) { bit = mark; return; }
+        }
+    }
+    private void block() throws DataFormatException {
+        boolean end = bits(1) == 1;
+        switch (bits(2)) {
+            case 0 -> { bit = bit + 7 & ~7L; stored = bits(16); bits(16); step = 2; }
+            case 1 -> {
+                if (fixedLit == null) { int[] l = new int[288]; Arrays.fill(l, 0, 144, 8); Arrays.fill(l, 144, 256, 9); Arrays.fill(l, 256, 280, 7); Arrays.fill(l, 280, 288, 8); int[] d = new int[30]; Arrays.fill(d, 5); fixedDist = table(d, 0, 30); fixedLit = table(l, 0, 288); }
+                lit = fixedLit; dist = fixedDist; step = 3;
+            }
+            case 2 -> {
+                int a = bits(5) + 257, b = bits(5) + 1, c = bits(4) + 4;
+                int[] l = new int[19];
+                for (int i = 0; i < c; i++) l[ORDER[i]] = bits(3);
+                short[] t = table(l, 0, 19);
+                int[] all = new int[a + b];
+                for (int i = 0; i < a + b; ) {
+                    int s = symbol(t);
+                    if (s < 16) { all[i++] = s; continue; }
+                    int v = s == 16 ? all[i - 1] : 0, n = s == 16 ? 3 + bits(2) : s == 17 ? 3 + bits(3) : 11 + bits(7);
+                    while (n-- > 0) all[i++] = v;
+                }
+                lit = table(all, 0, a); dist = table(all, a, b); step = 3;
+            }
+            default -> throw new DataFormatException("invalid block type");
+        }
+        last = end;
+    }
+    public int inflate(byte[] b) throws DataFormatException { return inflate(b, 0, b.length); }
+    public int inflate(byte[] b, int off, int n) throws DataFormatException {
+        run(n);
+        int k = Math.min(n, outEnd - outAt);
+        System.arraycopy(out, outAt, b, off, k);
+        outAt += k; taken += k;
+        return k;
+    }
+    public boolean finished() { return done && outAt == outEnd; }
+    public boolean needsInput() { return !done && outAt == outEnd; }
+    public boolean needsDictionary() { return false; }
+    boolean hasPendingOutput() { return outAt < outEnd; }
+    public int getRemaining() { return inEnd - (int) (bit + 7 >> 3); }
+    public int getTotalIn() { return (int) getBytesRead(); }
+    public int getTotalOut() { return (int) taken; }
+    public long getBytesRead() { return given - getRemaining(); }
+    public long getBytesWritten() { return taken; }
+    public void reset() { inEnd = outEnd = outAt = step = 0; bit = taken = given = 0; done = last = false; }
+    public void end() {}
+    public void close() {}
+}
+//// java/util/TimeZone
+package java.util;
+import java.time.*;
+public class TimeZone implements Cloneable, java.io.Serializable {
+    public static final int SHORT = 0, LONG = 1;
+    private static native String name0();
+    static native int offset0(String zone, long second);
+    private static TimeZone system;
+    private final ZoneId id;
+    private TimeZone(ZoneId i) { id = i; }
+    public static TimeZone getDefault() { if (system == null) { ZoneId z; try { z = ZoneId.of(name0()); } catch (DateTimeException e) { z = ZoneOffset.UTC; } system = new TimeZone(z); } return system; }
+    public static void setDefault(TimeZone z) { system = z; }
+    public static TimeZone getTimeZone(String n) { try { return new TimeZone(ZoneId.of(n)); } catch (DateTimeException e) { return new TimeZone(ZoneId.of("GMT")); } }
+    public static TimeZone getTimeZone(ZoneId z) { return new TimeZone(z); }
+    public static int offset(String zone, long second) { return offset0(zone, second); }
+    public String getID() { return id.getId(); }
+    public String getDisplayName() { return getID(); }
+    public ZoneId toZoneId() { return id; }
+    public int getOffset(long ms) { return id.getRules().getOffset(Instant.ofEpochMilli(ms)).getTotalSeconds() * 1000; }
+    public int getRawOffset() { return id.getRules().getStandardOffset(Instant.now()).getTotalSeconds() * 1000; }
+    public int getDSTSavings() { return 3600000; }
+    public boolean useDaylightTime() { return !id.getRules().isFixedOffset(); }
+    public boolean inDaylightTime(Date d) { return id.getRules().isDaylightSavings(Instant.ofEpochMilli(d.getTime())); }
+    public boolean equals(Object o) { return o instanceof TimeZone t && t.id.equals(id); }
+    public int hashCode() { return id.hashCode(); }
+    public Object clone() { return new TimeZone(id); }
+    public String toString() { return getID(); }
+}
+//// java/time/zone/ZoneRulesProvider
+package java.time.zone;
+import java.time.*;
+import java.util.*;
+/** What the system's C library knows of a zone, from 1970 to 2100. */
+public abstract class ZoneRulesProvider {
+    private static final HashMap<String, ZoneRules> known = new HashMap<>();
+    public static Set<String> getAvailableZoneIds() { return Set.of("UTC", TimeZone.getDefault().getID()); }
+    public static synchronized ZoneRules getRules(String id, boolean caching) {
+        ZoneRules r = known.get(id);
+        if (r != null) return r;
+        if (!id.equals("UTC") && !id.equals("GMT") && !new java.io.File("/usr/share/zoneinfo/" + id).isFile()) throw new ZoneRulesException("Unknown time-zone ID: " + id);
+        int base = TimeZone.offset(id, 0), at = base;
+        ArrayList<ZoneOffsetTransition> all = new ArrayList<>();
+        for (long t = 0, step = 14 * 86400; t < 4102444800L; t += step) {
+            int next = TimeZone.offset(id, t + step);
+            if (next == at) continue;
+            long a = t, b = t + step;
+            while (b - a > 1) { long m = (a + b) / 2; if (TimeZone.offset(id, m) == at) a = m; else b = m; }
+            ZoneOffset x = ZoneOffset.ofTotalSeconds(at), y = ZoneOffset.ofTotalSeconds(TimeZone.offset(id, b));
+            all.add(ZoneOffsetTransition.of(LocalDateTime.ofEpochSecond(b, 0, x), x, y));
+            at = next;
+        }
+        ZoneOffset o = ZoneOffset.ofTotalSeconds(base);
+        r = all.isEmpty() ? ZoneRules.of(o) : ZoneRules.of(o, o, List.of(), all, List.of());
+        known.put(id, r);
+        return r;
+    }
+}
+//// jdk/internal/misc/VM
+package jdk.internal.misc;
+public class VM {
+    public static long getNanoTimeAdjustment(long offset) { long ms = System.currentTimeMillis(); return (ms / 1000 - offset) * 1000000000L + ms % 1000 * 1000000; }
+    public static boolean isBooted() { return true; }
+    public static boolean initLevel(int n) { return true; }
+    public static int initLevel() { return 4; }
+    public static boolean isModuleSystemInited() { return true; }
+    public static boolean isShutdown() { return false; }
+    public static String getSavedProperty(String k) { return System.getProperty(k); }
+    public static long maxDirectMemory() { return Runtime.getRuntime().maxMemory(); }
+}
+//// sun/nio/cs/ISO_8859_1
+package sun.nio.cs;
+public class ISO_8859_1 { public static final java.nio.charset.Charset INSTANCE = java.nio.charset.StandardCharsets.ISO_8859_1; }
+//// sun/nio/cs/UTF_8
+package sun.nio.cs;
+public class UTF_8 { public static final java.nio.charset.Charset INSTANCE = java.nio.charset.StandardCharsets.UTF_8; }
+//// sun/nio/cs/US_ASCII
+package sun.nio.cs;
+public class US_ASCII { public static final java.nio.charset.Charset INSTANCE = java.nio.charset.StandardCharsets.US_ASCII; }

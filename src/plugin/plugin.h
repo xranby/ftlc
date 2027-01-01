@@ -299,7 +299,7 @@ struct Plugin {
     void (*check)(const Program&, Diags&) = nullptr;
     void (*emit)(const Program&, Files&) = nullptr;
     void (*explain)(const Diag&, Explain&) = nullptr;
-    const char* support_headers[20] = {};
+    const char* support_headers[32] = {};
     const char* attributes[8] = {};
     const char* collects[8] = {};
     const char* entries[8] = {};

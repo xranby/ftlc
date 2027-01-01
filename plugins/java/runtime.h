@@ -10,7 +10,19 @@ namespace JavaAot {
 inline const char* const runtime_before = R"RT(
 struct O { int id, h; };
 struct A : O { int n, pad; };
+struct FI { int cls; const char* name; int off; char kind; };
+union JV { int64_t j; int32_t i; double d; float f; bool z; int8_t b; int16_t s; char16_t c; O* l; };
+struct MI { int cls; const char *name, *params; char ret; bool stat; JV (*call)(O*, const JV*); };
+extern const FI field_table[];
+extern const MI method_table[];
+struct RI { const char* name; const char* data; int size; };
+extern const RI resource_table[];
 struct KI { const char* name; int arr, elem; unsigned size; const uint16_t* refs; bool (*store)(O*); int flags, super; O* (*values)(int); };
+#AR64#
+static constexpr const char* java_cpu = "aarch64";
+#X64#
+static constexpr const char* java_cpu = "amd64";
+#END#
 extern const KI kinfo[];
 // An exception on its way: the collector must know it, and C++ keeps it where that does not look.
 struct Ex {
@@ -23,7 +35,7 @@ struct Ex {
     ~Ex() { if (n) n->p = p; if (p) p->n = n; else first = n; }
 };
 [[noreturn]] static void throw_new(int k, const char* m);
-enum { NPE, AIOOBE, AE, CCE, NASE, OOM, AME, ASE, ME, NFE, IOOBE, CNSE };
+enum { NPE, AIOOBE, AE, CCE, NASE, OOM, AME, ASE, ME, NFE, IOOBE, CNSE, IMSE, UOE, ULE };
 [[noreturn, gnu::cold, gnu::noinline]] static void npe() { throw_new(NPE, nullptr); }
 [[noreturn, gnu::cold, gnu::noinline]] static void throw_match() { throw_new(ME, nullptr); }
 [[noreturn, gnu::cold, gnu::noinline]] static void bounds(int i, int n) { char b[80]; snprintf(b, sizeof b, "Index %d out of bounds for length %d", i, n); throw_new(AIOOBE, b); }
@@ -43,7 +55,6 @@ static constexpr int class_count = 73;
 static Free* free_cells[class_count];
 static size_t sweep_at[class_count];
 static size_t since_gc, next_gc, live_bytes, gc_count;
-static char* stack_base;
 static inline int class_of(size_t n) {  // n is a multiple of 16
     if (n <= 1024) [[likely]] return int(n >> 4);
     return n <= 1360 ? 65 : n <= 2048 ? 66 : n <= 2720 ? 67 : n <= 4096 ? 68 : n <= 6544 ? 69 : n <= 8192 ? 70 : n <= 13104 ? 71 : 72;
@@ -94,10 +105,41 @@ static bool sweep_some(int c) {
     return false;
 }
 extern O** const roots[];
-[[gnu::noinline]] static void collect_now() {
-    // All registers: ftlc knows which of them a function really uses, and keeps values in the others across a call of it.
+
+// ---- threads: one runs Java at a time, and hands over where it blocks, or after a while to one that waits
+struct Thr {
+    O* java = nullptr;
+    Thr* next = nullptr;
+    char *base = nullptr, *low = nullptr;  // its stack, as far as it was used when it stopped
     uintptr_t regs[32] = {};
     alignas(16) uintptr_t saved[sizeof(jmp_buf) / 8 + 1] = {};
+    pthread_cond_t cv = {};
+    bool wake = false, permit = false, interrupted = false, notified = false, away = false;
+    Thr* queue = nullptr;  // the next that waits for the same
+};
+static Thr main_thr;
+static Thr *threads = &main_thr, *cur = &main_thr;
+static __thread Thr* me;
+static pthread_mutex_t gate = {};
+static pthread_cond_t turn = {};
+static uint64_t tickets = 1, serving = 0;
+static int64_t turn_since;
+static int64_t now_ns() { timespec t; clock_gettime(1, &t); return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec; }
+static void take_turn() {
+    Thr* t = me;
+    pthread_mutex_lock(&gate);
+    const uint64_t mine = tickets++;
+    while (serving != mine) pthread_cond_wait(&turn, &gate);
+    pthread_mutex_unlock(&gate);
+    cur = t, turn_since = now_ns();
+}
+static void give_turn() {
+    pthread_mutex_lock(&gate);
+    ++serving;
+    pthread_cond_broadcast(&turn);
+    pthread_mutex_unlock(&gate);
+}
+[[gnu::noinline]] static void save_registers(uintptr_t* regs, uintptr_t* saved) {
 #AR64#
     setjmp(*(jmp_buf*)saved);  // (and the ones a call may change are on the stack: see collector)
 #X64#
@@ -117,21 +159,150 @@ extern O** const roots[];
     __asm__ volatile("movq %%r14,%0" : "=m"(regs[13]));
     __asm__ volatile("movq %%r15,%0" : "=m"(regs[14]));
 #END#
-    ++gc_count;
-    memset(mark_bits, 0, blocks_used * (block_size / 128)), memset(block_new, 0, blocks_used);
-    for (uintptr_t r : regs) mark_maybe(r);
-    for (uintptr_t r : saved) mark_maybe(r);
-    for (char* p = (char*)(uintptr_t(&regs) & ~uintptr_t(7)); p < stack_base; p += 8) mark_maybe(*(uintptr_t*)p);
-    for (O** const* r = roots; *r; ++r) mark(**r);
-    for (Ex* e = Ex::first; e; e = e->n) mark(e->o);
-    live_bytes = 0;
+}
+static void (*volatile register_saver)(uintptr_t*, uintptr_t*) = save_registers;
+[[gnu::noinline]] static void leave_now() {  // lets others run; what this thread holds is seen from here up
+    Thr* t = me;
+    save_registers(t->regs, t->saved);
+    t->low = (char*)(uintptr_t(__builtin_frame_address(0)) - 512);
+    t->away = true;
+    give_turn();
+}
+static void (*volatile leaver)() = leave_now;  // (through a pointer, as the collector)
+static void leave() { leaver(); }
+static void enter_again() { take_turn(); me->away = false; }
+static void yield_turn() { if (tickets > serving + 1) leave(), enter_again(); }
+static void wake(Thr* t) { pthread_mutex_lock(&gate); t->wake = true; pthread_cond_signal(&t->cv); pthread_mutex_unlock(&gate); }
+static void out_flush();
+static void block(int64_t ns) {  // until woken, or for a time if it is not negative
+    Thr* t = me;
+    out_flush();
+    leave();
+    pthread_mutex_lock(&gate);
+    if (ns < 0) { while (!t->wake) pthread_cond_wait(&t->cv, &gate); }
+    else {
+        timespec e;
+        clock_gettime(0, &e);
+        const int64_t at = int64_t(e.tv_nsec) + ns % 1000000000;
+        e.tv_sec += time_t(ns / 1000000000 + at / 1000000000), e.tv_nsec = long(at % 1000000000);
+        while (!t->wake) if (pthread_cond_timedwait(&t->cv, &gate, &e) != 0) break;
+    }
+    t->wake = false;
+    pthread_mutex_unlock(&gate);
+    enter_again();
+}
+// A class is made ready by one thread, and the others wait for it.
+struct Init { bool done; Thr* by; };
+struct Initializing {
+    Init& i; bool mine = false;
+    explicit Initializing(Init& x) : i(x) {
+        while (i.by && i.by != cur) block(1000000);
+        if (!i.by && !i.done) i.by = cur, mine = true;
+    }
+    Initializing(const Initializing&) = delete;
+    ~Initializing() { if (mine) i.done = true, i.by = nullptr; }
+};
+struct Monitor { O* o; Monitor* next; Thr* owner; int count; Thr *enter, *waiting; };
+static Monitor* monitors[1024];
+static Monitor* free_monitors;
+static Monitor*& monitor_at(O* o) {
+    Monitor** m = &monitors[(uintptr_t(o) >> 4) % 1024];
+    while (*m && (*m)->o != o) m = &(*m)->next;
+    return *m;
+}
+static void push_last(Thr*& list, Thr* t) { t->queue = nullptr; Thr** p = &list; while (*p) p = &(*p)->queue; *p = t; }
+static void take_out(Thr*& list, Thr* t) { for (Thr** p = &list; *p; p = &(*p)->queue) if (*p == t) { *p = t->queue; return; } }
+static void monitor_enter(O* o, int times = 1) {
+    nn(o);
+    for (;;) {
+        Monitor*& m = monitor_at(o);
+        if (!m) { Monitor* f = free_monitors; if (f) free_monitors = f->next; else f = (Monitor*)malloc(sizeof(Monitor)); *f = {o, nullptr, nullptr, 0, nullptr, nullptr}; m = f; }
+        if (!m->owner || m->owner == cur) { m->owner = cur, m->count += times; return; }
+        push_last(m->enter, cur);
+        block(-1);
+        if (Monitor* k = monitor_at(o)) take_out(k->enter, cur);
+    }
+}
+static int monitor_exit(O* o, bool all = false) {
+    Monitor*& m = monitor_at(o);
+    if (!m || m->owner != cur) throw_new(IMSE, "current thread is not owner");
+    const int had = m->count;
+    m->count = all ? 0 : had - 1;
+    if (m->count) return had;
+    m->owner = nullptr;
+    if (m->enter) wake(m->enter);
+    else if (!m->waiting) { Monitor* f = m; m = f->next, f->next = free_monitors, free_monitors = f; }
+    return had;
+}
+struct Synchronized { O* o; explicit Synchronized(O* x) : o(x) { monitor_enter(x); } Synchronized(const Synchronized&) = delete; ~Synchronized() { monitor_exit(o); } };
+static bool monitor_wait(O* o, int64_t ns) {  // false: interrupted
+    Thr* t = cur;
+    if (t->interrupted) { t->interrupted = false; return false; }
+    const int had = monitor_exit(o, true);
+    Monitor*& q = monitor_at(o);
+    if (!q) { monitor_enter(o), monitor_at(o)->owner = nullptr, monitor_at(o)->count = 0; }
+    Monitor* m = monitor_at(o);
+    t->notified = false;
+    push_last(m->waiting, t);
+    const int64_t end = ns < 0 ? -1 : now_ns() + ns;
+    while (!t->notified && !t->interrupted) {
+        const int64_t left = ns < 0 ? -1 : end - now_ns();
+        if (ns >= 0 && left <= 0) break;
+        block(left);
+    }
+    if (!t->notified) take_out(m->waiting, t);
+    monitor_enter(o, had);
+    if (t->interrupted && !t->notified) { t->interrupted = false; return false; }
+    return true;
+}
+static void monitor_notify(O* o, bool all) {
+    Monitor* m = monitor_at(o);
+    if (!m || m->owner != cur) throw_new(IMSE, "current thread is not owner");
+    while (Thr* t = m->waiting) { m->waiting = t->queue, t->notified = true, wake(t); if (!all) break; }
+}
+static void mark_jni();
+static O** weak_list; static size_t weak_n, weak_cap;  // references seen while marking
+static O* weak_pending;                                 // cleared ones, for their queues
+static void clear_references();
+static void drain() {
     while (mark_n) {
         O* o = mark_stack[--mark_n];
         const KI& k = kinfo[o->id];
         live_bytes += bytes_of(o);
         if (k.flags == 2) { if (k.elem >= 10) { O** d = (O**)((char*)o + 16); for (int i = 0, n = ((A*)o)->n; i < n; ++i) if (d[i]) mark(d[i]); } }
-        else if (k.refs) for (const uint16_t* r = k.refs; *r; ++r) if (O* q = *(O**)((char*)o + *r)) mark(q);
+        else {
+            if (k.flags & 8) { if (weak_n == weak_cap) weak_cap = weak_cap ? weak_cap * 2 : 4096, weak_list = (O**)realloc(weak_list, weak_cap * 8); weak_list[weak_n++] = o; }
+            if (k.refs) for (const uint16_t* r = k.refs; *r; ++r) if (O* q = *(O**)((char*)o + *r)) mark(q);
+        }
     }
+}
+[[gnu::noinline]] static void collect_now() {
+    // All registers: ftlc knows which of them a function really uses, and keeps values in the others across a call of it.
+    uintptr_t regs[32] = {};
+    alignas(16) uintptr_t saved[sizeof(jmp_buf) / 8 + 1] = {};
+    save_registers(regs, saved);
+    ++gc_count;
+    memset(mark_bits, 0, blocks_used * (block_size / 128)), memset(block_new, 0, blocks_used);
+    for (uintptr_t r : regs) mark_maybe(r);
+    for (uintptr_t r : saved) mark_maybe(r);
+    for (char* p = (char*)(uintptr_t(&regs) & ~uintptr_t(7)); p < cur->base; p += 8) mark_maybe(*(uintptr_t*)p);
+    for (Thr* t = threads; t; t = t->next) {
+        if (t->java) mark(t->java);
+        if (t == cur || !t->low) continue;
+        for (uintptr_t x : t->regs) mark_maybe(x);
+        for (uintptr_t x : t->saved) mark_maybe(x);
+        for (char* p = (char*)(uintptr_t(t->low) & ~uintptr_t(7)); p < t->base; p += 8) mark_maybe(*(uintptr_t*)p);
+    }
+    for (Monitor* m : monitors) for (; m; m = m->next) mark(m->o);
+    mark_jni();
+    if (weak_pending) mark(weak_pending);
+    weak_n = 0;
+    for (O** const* r = roots; *r; ++r) mark(**r);
+    for (Ex* e = Ex::first; e; e = e->n) mark(e->o);
+    live_bytes = 0;
+    drain();
+    clear_references();
+    drain();
     for (size_t b = 0; b < blocks_used; ++b) {
         uint32_t k = block_kind[b];
         if (!(k & large_first)) continue;
@@ -163,6 +334,7 @@ static char* take_blocks(size_t n) {
 }
 [[gnu::noinline]] static O* alloc_slow(size_t n) {
     if (since_gc > next_gc) collect(), free_from = 0;
+    if (tickets > serving + 1 && now_ns() - turn_since > 4000000) yield_turn();
     if (live_bytes + since_gc + n > max_heap) {
         collect(), free_from = 0;
         if (live_bytes + n > max_heap) throw_new(OOM, "Java heap space");
@@ -345,7 +517,8 @@ struct Writer {
     void flush() { size_t at = 0; while (at < b.size()) { ssize_t k = write(fd, b.data() + at, b.size() - at); if (k <= 0) break; at += size_t(k); } b.clear(); }
 };
 static Writer& writer(int fd) { static Writer o{{}, 1, isatty(1) != 0}, e{{}, 2, true}; return fd == 2 ? e : o; }
-static void N_java_io_PrintStream_put(int32_t fd, O* s) { std::string u = utf8(s); writer(fd).put(u.data(), u.size()); }
+static void out_flush() { if (!writer(1).b.empty()) writer(1).flush(); }
+static void N_java_io_PrintStream_put(int32_t fd, O* s) { std::string u = utf8(s); if (fd == 2) writer(1).flush(); writer(fd).put(u.data(), u.size()); }
 static void N_java_io_PrintStream_bytes(int32_t fd, O* a, int32_t off, int32_t n) { writer(fd).put((char*)ad<int8_t>(a) + off, size_t(n)); }
 static void N_java_io_PrintStream_flush0(int32_t fd) { writer(fd).flush(); }
 static int32_t N_java_lang_System_read(int32_t fd, O* a, int32_t off, int32_t n) {
@@ -364,7 +537,6 @@ static void N_java_lang_System_exit0(int32_t c) { writer(1).flush(); _exit(c); }
 static void N_java_lang_System_gc() { collect(), free_from = 0; }
 static int64_t N_java_lang_System_heap(int32_t k) { return k == 0 ? int64_t(max_heap) : k == 1 ? int64_t(blocks_used * block_size) : k == 2 ? int64_t(live_bytes + since_gc) : int64_t(gc_count); }
 static int32_t N_java_lang_System_cpus() { const long n = sysconf(84); return n > 0 ? int32_t(n) : 1; }
-static void N_java_lang_System_sleep0(int64_t ns) { writer(1).flush(); timespec t{time_t(ns / 1000000000), long(ns % 1000000000)}; while (nanosleep(&t, &t) != 0) {} }
 static O* N_java_lang_System_getenv(O* n) { const char* v = getenv(utf8(nn(n)).c_str()); return v ? jstr(v) : nullptr; }
 static void N_java_lang_System_arraycopy(O* a, int32_t i, O* b, int32_t j, int32_t n) {
     nn(a), nn(b);
@@ -522,11 +694,541 @@ static void N_jdk_internal_misc_Unsafe_putFloat(O*, O* o, int64_t at, float v) {
 static double N_jdk_internal_misc_Unsafe_getDouble(O*, O* o, int64_t at) { double v; memcpy(&v, (char*)o + at, sizeof v); return v; }
 static void N_jdk_internal_misc_Unsafe_putDouble(O*, O* o, int64_t at, double v) { memcpy((char*)o + at, &v, sizeof v); }
 
+// ---- native libraries, by the JNI: a reference there is the object's address, as objects do not move
+static O* jni_pending;
+static O** jni_refs; static size_t jni_ref_n, jni_ref_cap;
+static void mark_jni() { if (jni_pending) mark(jni_pending); for (size_t i = 0; i < jni_ref_n; ++i) if (jni_refs[i]) mark(jni_refs[i]); }
+static std::string slashes(const char* n) { std::string s = n; for (char& c : s) if (c == '/') c = '.'; return s; }
+static int class_named(const std::string& n) { for (int i = 1; i < ID_MAX; ++i) if (n == kinfo[i].name) return i; return 0; }
+static int jclass_id(O* c) { return ((C_java_lang_Class*)c)->f_num; }
+static const MI* method_named(int id, const char* n, const std::string& params) {
+    for (int k = id; k; k = kinfo[k].super) for (const MI* m = method_table; m->name; ++m) if (m->cls == k && strcmp(m->name, n) == 0 && params == m->params) return m;
+    for (const MI* m = method_table; m->name; ++m) if (strcmp(m->name, n) == 0 && params == m->params && (kinfo[m->cls].flags & 4)) return m;
+    return nullptr;
+}
+static const FI* field_named(int id, const char* n) { for (int k = id; k; k = kinfo[k].super) for (const FI* f = field_table; f->name; ++f) if (f->cls == k && strcmp(f->name, n) == 0) return f; return nullptr; }
+#JNI#
+extern "C" void* dlopen(const char*, int);
+extern "C" void* dlsym(void*, const char*);
+extern "C" char* dlerror();
+static void* jni_libs[64]; static int jni_lib_n;
+static void* jni_find(const char* a, const char* b) {
+    for (const char* n : {a, b}) for (int i = 0; i < jni_lib_n; ++i) if (void* p = dlsym(jni_libs[i], n)) return p;
+    throw_new(ULE, a);
+}
+struct JniTurn {  // code of a library may call from where it left others run
+    bool had; JniTurn() : had(!me || !me->away) { if (!had) enter_again(); } ~JniTurn() { if (!had) leave(); }
+};
+static void jni_throw(int k, const char* m) { try { throw_new(k, m); } catch (Ex& e) { jni_pending = e.o; } }
+static O* jni_FindClass(void*, const char* n) { JniTurn t; const int i = class_named(slashes(n)); if (!i) { jni_throw(ULE, n); return nullptr; } return class_obj(i); }
+static const MI* jni_GetMethodID(void*, O* c, const char* n, const char* sig) {
+    JniTurn t;
+    const std::string s = sig;
+    const MI* m = method_named(jclass_id(c), n, s.substr(1, s.find(')') - 1));
+    if (!m) jni_throw(ULE, (std::string(kinfo[jclass_id(c)].name) + "." + n + sig).c_str());
+    return m;
+}
+static int64_t jni_GetFieldID(void*, O* c, const char* n, const char*) { JniTurn t; const FI* f = field_named(jclass_id(c), n); if (!f) jni_throw(ULE, (std::string(kinfo[jclass_id(c)].name) + "." + n).c_str()); return f ? f->off : 0; }
+static JV jni_run(const MI* m, O* o, const JV* a) { JV r{}; try { r = m->call(o, a); } catch (Ex& e) { jni_pending = e.o; } return r; }
+static void jni_args(const MI* m, va_list ap, JV* a) {
+    for (const char* p = m->params; *p; ++a)
+        switch (*p++) {
+            case 'J': a->j = va_arg(ap, int64_t); break;
+            case 'F': a->f = float(va_arg(ap, double)); break;
+            case 'D': a->d = va_arg(ap, double); break;
+            case 'Z': case 'B': case 'C': case 'S': case 'I': a->j = 0, a->i = va_arg(ap, int); break;
+            case '[': while (*p == '[') ++p; if (*p++ != 'L') { a->l = va_arg(ap, O*); break; } [[fallthrough]];
+            default: while (*p++ != ';') {} a->l = va_arg(ap, O*);
+        }
+}
+static O* jni_CallObjectMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return r.l; }
+static O* jni_CallObjectMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return r.l; }
+static O* jni_CallStaticObjectMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return r.l; }
+static O* jni_CallStaticObjectMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return r.l; }
+static O* jni_GetObjectField(void*, O* o, int64_t f) { return *(O**)((char*)o + f); }
+static void jni_SetObjectField(void*, O* o, int64_t f, O* v) { *(O**)((char*)o + f) = v; }
+static uint8_t jni_CallBooleanMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return uint8_t(r.z); }
+static uint8_t jni_CallBooleanMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return uint8_t(r.z); }
+static uint8_t jni_CallStaticBooleanMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return uint8_t(r.z); }
+static uint8_t jni_CallStaticBooleanMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return uint8_t(r.z); }
+static uint8_t jni_GetBooleanField(void*, O* o, int64_t f) { return *(uint8_t*)((char*)o + f); }
+static void jni_SetBooleanField(void*, O* o, int64_t f, uint8_t v) { *(uint8_t*)((char*)o + f) = v; }
+static int8_t jni_CallByteMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int8_t(r.b); }
+static int8_t jni_CallByteMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int8_t(r.b); }
+static int8_t jni_CallStaticByteMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int8_t(r.b); }
+static int8_t jni_CallStaticByteMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int8_t(r.b); }
+static int8_t jni_GetByteField(void*, O* o, int64_t f) { return *(int8_t*)((char*)o + f); }
+static void jni_SetByteField(void*, O* o, int64_t f, int8_t v) { *(int8_t*)((char*)o + f) = v; }
+static char16_t jni_CallCharMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return char16_t(r.c); }
+static char16_t jni_CallCharMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return char16_t(r.c); }
+static char16_t jni_CallStaticCharMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return char16_t(r.c); }
+static char16_t jni_CallStaticCharMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return char16_t(r.c); }
+static char16_t jni_GetCharField(void*, O* o, int64_t f) { return *(char16_t*)((char*)o + f); }
+static void jni_SetCharField(void*, O* o, int64_t f, char16_t v) { *(char16_t*)((char*)o + f) = v; }
+static int16_t jni_CallShortMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int16_t(r.s); }
+static int16_t jni_CallShortMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int16_t(r.s); }
+static int16_t jni_CallStaticShortMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int16_t(r.s); }
+static int16_t jni_CallStaticShortMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int16_t(r.s); }
+static int16_t jni_GetShortField(void*, O* o, int64_t f) { return *(int16_t*)((char*)o + f); }
+static void jni_SetShortField(void*, O* o, int64_t f, int16_t v) { *(int16_t*)((char*)o + f) = v; }
+static int32_t jni_CallIntMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int32_t(r.i); }
+static int32_t jni_CallIntMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int32_t(r.i); }
+static int32_t jni_CallStaticIntMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int32_t(r.i); }
+static int32_t jni_CallStaticIntMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int32_t(r.i); }
+static int32_t jni_GetIntField(void*, O* o, int64_t f) { return *(int32_t*)((char*)o + f); }
+static void jni_SetIntField(void*, O* o, int64_t f, int32_t v) { *(int32_t*)((char*)o + f) = v; }
+static int64_t jni_CallLongMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int64_t(r.j); }
+static int64_t jni_CallLongMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int64_t(r.j); }
+static int64_t jni_CallStaticLongMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return int64_t(r.j); }
+static int64_t jni_CallStaticLongMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return int64_t(r.j); }
+static int64_t jni_GetLongField(void*, O* o, int64_t f) { return *(int64_t*)((char*)o + f); }
+static void jni_SetLongField(void*, O* o, int64_t f, int64_t v) { *(int64_t*)((char*)o + f) = v; }
+static float jni_CallFloatMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return float(r.f); }
+static float jni_CallFloatMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return float(r.f); }
+static float jni_CallStaticFloatMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return float(r.f); }
+static float jni_CallStaticFloatMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return float(r.f); }
+static float jni_GetFloatField(void*, O* o, int64_t f) { return *(float*)((char*)o + f); }
+static void jni_SetFloatField(void*, O* o, int64_t f, float v) { *(float*)((char*)o + f) = v; }
+static double jni_CallDoubleMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return double(r.d); }
+static double jni_CallDoubleMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return double(r.d); }
+static double jni_CallStaticDoubleMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a); return double(r.d); }
+static double jni_CallStaticDoubleMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a); return double(r.d); }
+static double jni_GetDoubleField(void*, O* o, int64_t f) { return *(double*)((char*)o + f); }
+static void jni_SetDoubleField(void*, O* o, int64_t f, double v) { *(double*)((char*)o + f) = v; }
+static void jni_CallVoidMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a);  }
+static void jni_CallVoidMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a);  }
+static void jni_CallStaticVoidMethod(void*, O* o, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); [[maybe_unused]] JV r = jni_run(m, o, a);  }
+static void jni_CallStaticVoidMethodA(void*, O* o, const MI* m, const JV* a) { JniTurn t; [[maybe_unused]] JV r = jni_run(m, o, a);  }
+static O* jni_NewBooleanArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_Z].arr, n, sizeof(uint8_t)); }
+static uint8_t* jni_GetBooleanArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<uint8_t>(a); }
+static void jni_ReleaseBooleanArrayElements(void*, O*, uint8_t*, int32_t) {}
+static void jni_GetBooleanArrayRegion(void*, O* a, int32_t i, int32_t n, uint8_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<uint8_t>(a) + i, size_t(n) * sizeof(uint8_t)); }
+static void jni_SetBooleanArrayRegion(void*, O* a, int32_t i, int32_t n, const uint8_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<uint8_t>(a) + i, d, size_t(n) * sizeof(uint8_t)); }
+static O* jni_NewByteArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_B].arr, n, sizeof(int8_t)); }
+static int8_t* jni_GetByteArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<int8_t>(a); }
+static void jni_ReleaseByteArrayElements(void*, O*, int8_t*, int32_t) {}
+static void jni_GetByteArrayRegion(void*, O* a, int32_t i, int32_t n, int8_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<int8_t>(a) + i, size_t(n) * sizeof(int8_t)); }
+static void jni_SetByteArrayRegion(void*, O* a, int32_t i, int32_t n, const int8_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<int8_t>(a) + i, d, size_t(n) * sizeof(int8_t)); }
+static O* jni_NewCharArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_C].arr, n, sizeof(char16_t)); }
+static char16_t* jni_GetCharArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<char16_t>(a); }
+static void jni_ReleaseCharArrayElements(void*, O*, char16_t*, int32_t) {}
+static void jni_GetCharArrayRegion(void*, O* a, int32_t i, int32_t n, char16_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<char16_t>(a) + i, size_t(n) * sizeof(char16_t)); }
+static void jni_SetCharArrayRegion(void*, O* a, int32_t i, int32_t n, const char16_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<char16_t>(a) + i, d, size_t(n) * sizeof(char16_t)); }
+static O* jni_NewShortArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_S].arr, n, sizeof(int16_t)); }
+static int16_t* jni_GetShortArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<int16_t>(a); }
+static void jni_ReleaseShortArrayElements(void*, O*, int16_t*, int32_t) {}
+static void jni_GetShortArrayRegion(void*, O* a, int32_t i, int32_t n, int16_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<int16_t>(a) + i, size_t(n) * sizeof(int16_t)); }
+static void jni_SetShortArrayRegion(void*, O* a, int32_t i, int32_t n, const int16_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<int16_t>(a) + i, d, size_t(n) * sizeof(int16_t)); }
+static O* jni_NewIntArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_I].arr, n, sizeof(int32_t)); }
+static int32_t* jni_GetIntArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<int32_t>(a); }
+static void jni_ReleaseIntArrayElements(void*, O*, int32_t*, int32_t) {}
+static void jni_GetIntArrayRegion(void*, O* a, int32_t i, int32_t n, int32_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<int32_t>(a) + i, size_t(n) * sizeof(int32_t)); }
+static void jni_SetIntArrayRegion(void*, O* a, int32_t i, int32_t n, const int32_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<int32_t>(a) + i, d, size_t(n) * sizeof(int32_t)); }
+static O* jni_NewLongArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_J].arr, n, sizeof(int64_t)); }
+static int64_t* jni_GetLongArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<int64_t>(a); }
+static void jni_ReleaseLongArrayElements(void*, O*, int64_t*, int32_t) {}
+static void jni_GetLongArrayRegion(void*, O* a, int32_t i, int32_t n, int64_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<int64_t>(a) + i, size_t(n) * sizeof(int64_t)); }
+static void jni_SetLongArrayRegion(void*, O* a, int32_t i, int32_t n, const int64_t* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<int64_t>(a) + i, d, size_t(n) * sizeof(int64_t)); }
+static O* jni_NewFloatArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_F].arr, n, sizeof(float)); }
+static float* jni_GetFloatArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<float>(a); }
+static void jni_ReleaseFloatArrayElements(void*, O*, float*, int32_t) {}
+static void jni_GetFloatArrayRegion(void*, O* a, int32_t i, int32_t n, float* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<float>(a) + i, size_t(n) * sizeof(float)); }
+static void jni_SetFloatArrayRegion(void*, O* a, int32_t i, int32_t n, const float* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<float>(a) + i, d, size_t(n) * sizeof(float)); }
+static O* jni_NewDoubleArray(void*, int32_t n) { JniTurn t; return new_array(kinfo[ID_P_D].arr, n, sizeof(double)); }
+static double* jni_GetDoubleArrayElements(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<double>(a); }
+static void jni_ReleaseDoubleArrayElements(void*, O*, double*, int32_t) {}
+static void jni_GetDoubleArrayRegion(void*, O* a, int32_t i, int32_t n, double* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(d, ad<double>(a) + i, size_t(n) * sizeof(double)); }
+static void jni_SetDoubleArrayRegion(void*, O* a, int32_t i, int32_t n, const double* d) { if (i < 0 || n < 0 || i + n > ((A*)a)->n) return jni_throw(AIOOBE, "region"); memcpy(ad<double>(a) + i, d, size_t(n) * sizeof(double)); }
+static O* jni_NewObject(void*, O* c, const MI* m, ...) { JniTurn t; JV a[24]; va_list ap; va_start(ap, m); jni_args(m, ap, a); va_end(ap); O* o = mk_obj(kinfo[jclass_id(c)].size, jclass_id(c)); jni_run(m, o, a); return o; }
+static int32_t jni_GetVersion(void*) { return 0x00150000; }
+static int32_t jni_Throw(void*, O* o) { jni_pending = o; return 0; }
+static int32_t jni_ThrowNew(void*, O* c, const char* m) {
+    JniTurn t;
+    const MI* k = method_named(jclass_id(c), "<init>", "Ljava/lang/String;");
+    if (!k || k->cls != jclass_id(c)) { jni_throw(ULE, (std::string(kinfo[jclass_id(c)].name) + ": " + (m ? m : "")).c_str()); return 0; }
+    O* o = mk_obj(kinfo[jclass_id(c)].size, jclass_id(c));
+    JV a; a.l = m ? jstr(m) : nullptr;
+    jni_run(k, o, &a);
+    if (!jni_pending) jni_pending = o;
+    return 0;
+}
+static O* jni_ExceptionOccurred(void*) { return jni_pending; }
+static uint8_t jni_ExceptionCheck(void*) { return jni_pending != nullptr; }
+static void jni_ExceptionClear(void*) { jni_pending = nullptr; }
+static void jni_ExceptionDescribe(void*) { JniTurn t; if (jni_pending) { std::string s = utf8(strof(jni_pending)) + "\n"; writer(2).put(s.data(), s.size()); } }
+static void jni_FatalError(void*, const char* m) { writer(1).flush(); writer(2).put(m, strlen(m)), writer(2).put("\n", 1); abort(); }
+static int32_t jni_zero(...) { return 0; }
+static O* jni_PopLocalFrame(void*, O* o) { return o; }
+static O* jni_NewGlobalRef(void*, O* o) {
+    if (!o) return nullptr;
+    JniTurn t;
+    for (size_t i = 0; i < jni_ref_n; ++i) if (!jni_refs[i]) { jni_refs[i] = o; return o; }
+    if (jni_ref_n == jni_ref_cap) jni_ref_cap = jni_ref_cap ? jni_ref_cap * 2 : 256, jni_refs = (O**)realloc(jni_refs, jni_ref_cap * 8);
+    return jni_refs[jni_ref_n++] = o;
+}
+static void jni_DeleteGlobalRef(void*, O* o) { JniTurn t; for (size_t i = 0; o && i < jni_ref_n; ++i) if (jni_refs[i] == o) { jni_refs[i] = nullptr; return; } }
+static void jni_DeleteLocalRef(void*, O*) {}
+static uint8_t jni_IsSameObject(void*, O* a, O* b) { return a == b; }
+static O* jni_NewLocalRef(void*, O* o) { return o; }
+static O* jni_AllocObject(void*, O* c) { JniTurn t; return mk_obj(kinfo[jclass_id(c)].size, jclass_id(c)); }
+static O* jni_GetObjectClass(void*, O* o) { return class_obj(o->id); }
+static O* jni_GetSuperclass(void*, O* c) { const int s = kinfo[jclass_id(c)].super; return s ? class_obj(s) : nullptr; }
+static uint8_t jni_IsInstanceOf(void*, O* o, O* c) { return !o || is_kind(o, jclass_id(c)); }
+static O* jni_NewString(void*, const char16_t* s, int32_t n) { JniTurn t; O* a = newarr<char16_t>(ID_A_PC, n); memcpy(ad<char16_t>(a), s, size_t(n) * 2); return str_of(a); }
+static int32_t jni_GetStringLength(void*, O* s) { return slen(s); }
+static const char16_t* jni_GetStringChars(void*, O* s, uint8_t* copy) { if (copy) *copy = 0; return chars(s); }
+static void jni_ReleaseStringChars(void*, O*, const char16_t*) {}
+static O* jni_NewStringUTF(void*, const char* s) { JniTurn t; return s ? jstr(s) : nullptr; }
+static int32_t jni_GetStringUTFLength(void*, O* s) { return int32_t(utf8(s).size()); }
+static const char* jni_GetStringUTFChars(void*, O* s, uint8_t* copy) { if (copy) *copy = 1; std::string u = utf8(s); char* p = (char*)malloc(u.size() + 1); memcpy(p, u.c_str(), u.size() + 1); return p; }
+static void jni_ReleaseStringUTFChars(void*, O*, const char* p) { free((void*)p); }
+static int32_t jni_GetArrayLength(void*, O* a) { return ((A*)a)->n; }
+static O* jni_NewObjectArray(void*, int32_t n, O* c, O* v) { JniTurn t; const int a = kinfo[jclass_id(c)].arr; O* o = new_array(a ? a : int(ID_A_java_lang_Object), n, 8); for (int i = 0; i < n; ++i) ad<O*>(o)[i] = v; return o; }
+static O* jni_GetObjectArrayElement(void*, O* a, int32_t i) { if (unsigned(i) >= unsigned(((A*)a)->n)) { jni_throw(AIOOBE, "element"); return nullptr; } return ad<O*>(a)[i]; }
+static void jni_SetObjectArrayElement(void*, O* a, int32_t i, O* v) { if (unsigned(i) >= unsigned(((A*)a)->n)) return jni_throw(AIOOBE, "element"); ad<O*>(a)[i] = v; }
+static void* jni_GetPrimitiveArrayCritical(void*, O* a, uint8_t* copy) { if (copy) *copy = 0; return ad<char>(a); }
+static void jni_ReleasePrimitiveArrayCritical(void*, O*, void*, int32_t) {}
+static void jni_GetStringRegion(void*, O* s, int32_t i, int32_t n, char16_t* d) { memcpy(d, chars(s) + i, size_t(n) * 2); }
+static void* jni_GetDirectBufferAddress(void*, O* b) { const FI* f = b ? field_named(b->id, "address") : nullptr; return f ? *(void**)((char*)b + f->off) : nullptr; }
+static int64_t jni_GetDirectBufferCapacity(void*, O* b) { const FI* f = field_named(b->id, "capacity"); return f ? *(int32_t*)((char*)b + f->off) : -1; }
+static void* jni_vm_table[8]; static void* jni_vm = jni_vm_table;
+static int32_t jni_GetJavaVM(void*, void** v) { *v = &jni_vm; return 0; }
+static void jni_missing() { const char m[] = "a native library uses a function of the JNI that is not here\n"; (void)!write(2, m, sizeof m - 1); abort(); }
+static void* jni_table[236]; static void* jni_env = jni_table;
+static int32_t vm_GetEnv(void*, void** e, int32_t) { *e = &jni_env; return 0; }
+static void jni_start() {
+    for (void*& p : jni_table) p = (void*)jni_missing;
+    jni_table[4] = (void*)jni_GetVersion;
+    jni_table[6] = (void*)jni_FindClass;
+    jni_table[10] = (void*)jni_GetSuperclass;
+    jni_table[13] = (void*)jni_Throw;
+    jni_table[14] = (void*)jni_ThrowNew;
+    jni_table[15] = (void*)jni_ExceptionOccurred;
+    jni_table[16] = (void*)jni_ExceptionDescribe;
+    jni_table[17] = (void*)jni_ExceptionClear;
+    jni_table[18] = (void*)jni_FatalError;
+    jni_table[19] = (void*)jni_zero;
+    jni_table[20] = (void*)jni_PopLocalFrame;
+    jni_table[21] = (void*)jni_NewGlobalRef;
+    jni_table[22] = (void*)jni_DeleteGlobalRef;
+    jni_table[23] = (void*)jni_DeleteLocalRef;
+    jni_table[24] = (void*)jni_IsSameObject;
+    jni_table[25] = (void*)jni_NewLocalRef;
+    jni_table[26] = (void*)jni_zero;
+    jni_table[27] = (void*)jni_AllocObject;
+    jni_table[28] = (void*)jni_NewObject;
+    jni_table[31] = (void*)jni_GetObjectClass;
+    jni_table[32] = (void*)jni_IsInstanceOf;
+    jni_table[33] = (void*)jni_GetMethodID;
+    jni_table[34] = (void*)jni_CallObjectMethod;
+    jni_table[36] = (void*)jni_CallObjectMethodA;
+    jni_table[37] = (void*)jni_CallBooleanMethod;
+    jni_table[39] = (void*)jni_CallBooleanMethodA;
+    jni_table[40] = (void*)jni_CallByteMethod;
+    jni_table[42] = (void*)jni_CallByteMethodA;
+    jni_table[43] = (void*)jni_CallCharMethod;
+    jni_table[45] = (void*)jni_CallCharMethodA;
+    jni_table[46] = (void*)jni_CallShortMethod;
+    jni_table[48] = (void*)jni_CallShortMethodA;
+    jni_table[49] = (void*)jni_CallIntMethod;
+    jni_table[51] = (void*)jni_CallIntMethodA;
+    jni_table[52] = (void*)jni_CallLongMethod;
+    jni_table[54] = (void*)jni_CallLongMethodA;
+    jni_table[55] = (void*)jni_CallFloatMethod;
+    jni_table[57] = (void*)jni_CallFloatMethodA;
+    jni_table[58] = (void*)jni_CallDoubleMethod;
+    jni_table[60] = (void*)jni_CallDoubleMethodA;
+    jni_table[61] = (void*)jni_CallVoidMethod;
+    jni_table[63] = (void*)jni_CallVoidMethodA;
+    jni_table[94] = (void*)jni_GetFieldID;
+    jni_table[95] = (void*)jni_GetObjectField;
+    jni_table[96] = (void*)jni_GetBooleanField;
+    jni_table[97] = (void*)jni_GetByteField;
+    jni_table[98] = (void*)jni_GetCharField;
+    jni_table[99] = (void*)jni_GetShortField;
+    jni_table[100] = (void*)jni_GetIntField;
+    jni_table[101] = (void*)jni_GetLongField;
+    jni_table[102] = (void*)jni_GetFloatField;
+    jni_table[103] = (void*)jni_GetDoubleField;
+    jni_table[104] = (void*)jni_SetObjectField;
+    jni_table[105] = (void*)jni_SetBooleanField;
+    jni_table[106] = (void*)jni_SetByteField;
+    jni_table[107] = (void*)jni_SetCharField;
+    jni_table[108] = (void*)jni_SetShortField;
+    jni_table[109] = (void*)jni_SetIntField;
+    jni_table[110] = (void*)jni_SetLongField;
+    jni_table[111] = (void*)jni_SetFloatField;
+    jni_table[112] = (void*)jni_SetDoubleField;
+    jni_table[113] = (void*)jni_GetMethodID;
+    jni_table[114] = (void*)jni_CallStaticObjectMethod;
+    jni_table[116] = (void*)jni_CallStaticObjectMethodA;
+    jni_table[117] = (void*)jni_CallStaticBooleanMethod;
+    jni_table[119] = (void*)jni_CallStaticBooleanMethodA;
+    jni_table[120] = (void*)jni_CallStaticByteMethod;
+    jni_table[122] = (void*)jni_CallStaticByteMethodA;
+    jni_table[123] = (void*)jni_CallStaticCharMethod;
+    jni_table[125] = (void*)jni_CallStaticCharMethodA;
+    jni_table[126] = (void*)jni_CallStaticShortMethod;
+    jni_table[128] = (void*)jni_CallStaticShortMethodA;
+    jni_table[129] = (void*)jni_CallStaticIntMethod;
+    jni_table[131] = (void*)jni_CallStaticIntMethodA;
+    jni_table[132] = (void*)jni_CallStaticLongMethod;
+    jni_table[134] = (void*)jni_CallStaticLongMethodA;
+    jni_table[135] = (void*)jni_CallStaticFloatMethod;
+    jni_table[137] = (void*)jni_CallStaticFloatMethodA;
+    jni_table[138] = (void*)jni_CallStaticDoubleMethod;
+    jni_table[140] = (void*)jni_CallStaticDoubleMethodA;
+    jni_table[141] = (void*)jni_CallStaticVoidMethod;
+    jni_table[143] = (void*)jni_CallStaticVoidMethodA;
+    jni_table[163] = (void*)jni_NewString;
+    jni_table[164] = (void*)jni_GetStringLength;
+    jni_table[165] = (void*)jni_GetStringChars;
+    jni_table[166] = (void*)jni_ReleaseStringChars;
+    jni_table[167] = (void*)jni_NewStringUTF;
+    jni_table[168] = (void*)jni_GetStringUTFLength;
+    jni_table[169] = (void*)jni_GetStringUTFChars;
+    jni_table[170] = (void*)jni_ReleaseStringUTFChars;
+    jni_table[171] = (void*)jni_GetArrayLength;
+    jni_table[172] = (void*)jni_NewObjectArray;
+    jni_table[173] = (void*)jni_GetObjectArrayElement;
+    jni_table[174] = (void*)jni_SetObjectArrayElement;
+    jni_table[175] = (void*)jni_NewBooleanArray;
+    jni_table[176] = (void*)jni_NewByteArray;
+    jni_table[177] = (void*)jni_NewCharArray;
+    jni_table[178] = (void*)jni_NewShortArray;
+    jni_table[179] = (void*)jni_NewIntArray;
+    jni_table[180] = (void*)jni_NewLongArray;
+    jni_table[181] = (void*)jni_NewFloatArray;
+    jni_table[182] = (void*)jni_NewDoubleArray;
+    jni_table[183] = (void*)jni_GetBooleanArrayElements;
+    jni_table[184] = (void*)jni_GetByteArrayElements;
+    jni_table[185] = (void*)jni_GetCharArrayElements;
+    jni_table[186] = (void*)jni_GetShortArrayElements;
+    jni_table[187] = (void*)jni_GetIntArrayElements;
+    jni_table[188] = (void*)jni_GetLongArrayElements;
+    jni_table[189] = (void*)jni_GetFloatArrayElements;
+    jni_table[190] = (void*)jni_GetDoubleArrayElements;
+    jni_table[191] = (void*)jni_ReleaseBooleanArrayElements;
+    jni_table[192] = (void*)jni_ReleaseByteArrayElements;
+    jni_table[193] = (void*)jni_ReleaseCharArrayElements;
+    jni_table[194] = (void*)jni_ReleaseShortArrayElements;
+    jni_table[195] = (void*)jni_ReleaseIntArrayElements;
+    jni_table[196] = (void*)jni_ReleaseLongArrayElements;
+    jni_table[197] = (void*)jni_ReleaseFloatArrayElements;
+    jni_table[198] = (void*)jni_ReleaseDoubleArrayElements;
+    jni_table[199] = (void*)jni_GetBooleanArrayRegion;
+    jni_table[200] = (void*)jni_GetByteArrayRegion;
+    jni_table[201] = (void*)jni_GetCharArrayRegion;
+    jni_table[202] = (void*)jni_GetShortArrayRegion;
+    jni_table[203] = (void*)jni_GetIntArrayRegion;
+    jni_table[204] = (void*)jni_GetLongArrayRegion;
+    jni_table[205] = (void*)jni_GetFloatArrayRegion;
+    jni_table[206] = (void*)jni_GetDoubleArrayRegion;
+    jni_table[207] = (void*)jni_SetBooleanArrayRegion;
+    jni_table[208] = (void*)jni_SetByteArrayRegion;
+    jni_table[209] = (void*)jni_SetCharArrayRegion;
+    jni_table[210] = (void*)jni_SetShortArrayRegion;
+    jni_table[211] = (void*)jni_SetIntArrayRegion;
+    jni_table[212] = (void*)jni_SetLongArrayRegion;
+    jni_table[213] = (void*)jni_SetFloatArrayRegion;
+    jni_table[214] = (void*)jni_SetDoubleArrayRegion;
+    jni_table[217] = (void*)jni_zero;
+    jni_table[218] = (void*)jni_zero;
+    jni_table[219] = (void*)jni_GetJavaVM;
+    jni_table[220] = (void*)jni_GetStringRegion;
+    jni_table[222] = (void*)jni_GetPrimitiveArrayCritical;
+    jni_table[223] = (void*)jni_ReleasePrimitiveArrayCritical;
+    jni_table[224] = (void*)jni_GetStringChars;
+    jni_table[225] = (void*)jni_ReleaseStringChars;
+    jni_table[226] = (void*)jni_NewGlobalRef;
+    jni_table[227] = (void*)jni_DeleteGlobalRef;
+    jni_table[228] = (void*)jni_ExceptionCheck;
+    jni_table[230] = (void*)jni_GetDirectBufferAddress;
+    jni_table[231] = (void*)jni_GetDirectBufferCapacity;
+    for (void*& p : jni_vm_table) p = (void*)jni_zero;
+    jni_vm_table[6] = (void*)vm_GetEnv, jni_vm_table[4] = jni_vm_table[7] = (void*)vm_GetEnv;
+}
+static inline void jni_check() { if (jni_pending) [[unlikely]] { O* o = jni_pending; jni_pending = nullptr; throw Ex(o); } }
+static int64_t N_java_lang_foreign_Linker_open0(O* n) { return int64_t(uintptr_t(dlopen(utf8(n).c_str(), 2))); }
+static int64_t N_java_lang_foreign_Linker_find0(int64_t l, O* n) { return int64_t(uintptr_t(dlsym((void*)l, utf8(n).c_str()))); }
+static int64_t N_java_lang_foreign_Linker_call0(int64_t f, O* in, O* fl, int32_t kind) {
+    const int64_t* a = ad<int64_t>(in); const double* d = ad<double>(fl);
+    if (kind == 'D') return __builtin_bit_cast(int64_t, ((double (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double))f)(a[0], a[1], a[2], a[3], a[4], a[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
+    if (kind == 'F') return __builtin_bit_cast(int32_t, ((float (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double))f)(a[0], a[1], a[2], a[3], a[4], a[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]));
+    return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double))f)(a[0], a[1], a[2], a[3], a[4], a[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+}
+static O* N_java_lang_System_open1(O* path) {
+    const std::string p = utf8(nn(path));
+    void* h = dlopen(p.c_str(), 0x102);
+    if (!h) { const char* e = dlerror(); return jstr(e ? e : "cannot be loaded"); }
+    for (int i = 0; i < jni_lib_n; ++i) if (jni_libs[i] == h) return nullptr;
+    if (jni_lib_n < 64) jni_libs[jni_lib_n++] = h;
+    if (!jni_table[6]) jni_start();
+    if (void* f = dlsym(h, "JNI_OnLoad")) ((int32_t (*)(void*, void*))f)(&jni_vm, nullptr), jni_check();
+    return nullptr;
+}
+
+#ENDJNI#
+// ---- reflection, of what the project names
+static int32_t N_java_lang_Class_named0(O* n) { return class_named(utf8(nn(n))); }
+static int32_t N_java_lang_Class_method0(int32_t id, O* n, O* params) { const MI* m = method_named(id, utf8(nn(n)).c_str(), utf8(params)); return m ? int32_t(m - method_table) : -1; }
+static O* N_java_lang_Class_methodParams0(int32_t k) { return jstr(method_table[k].params); }
+static int32_t N_java_lang_Class_methodKind0(int32_t k) { return method_table[k].ret | (method_table[k].stat ? 256 : 0); }
+static O* N_java_lang_Class_methodName0(int32_t k) { return jstr(method_table[k].name); }
+static int32_t N_java_lang_Class_methodClass0(int32_t k) { return method_table[k].cls; }
+static O* N_java_lang_Class_make0(int32_t id) { if (kinfo[id].flags & 7) throw_new(UOE, kinfo[id].name); return mk_obj(kinfo[id].size, id); }
+static O* N_java_lang_Class_call0(int32_t k, O* o, O* prims, O* refs) {
+    const MI& m = method_table[k];
+    JV a[24];
+    for (int i = 0; i < len(refs); ++i) a[i].l = ad<O*>(refs)[i] ? ad<O*>(refs)[i] : (O*)ad<int64_t>(prims)[i];
+    JV r = m.call(o, a);
+    if (m.ret == 'L') return r.l;
+    if (m.ret != 'V') ad<int64_t>(prims)[len(refs)] = r.j;
+    return nullptr;
+}
+static int64_t N_java_lang_Class_field0(int32_t id, O* n) { const FI* f = field_named(id, utf8(nn(n)).c_str()); return f ? f->off | int64_t(f->kind) << 32 : -1; }
+static O* N_java_lang_Class_resource0(O* n) {
+    const std::string s = utf8(nn(n));
+    for (const RI* r = resource_table; r->name; ++r) if (s == r->name) { O* a = newarr<int8_t>(ID_A_PB, r->size); memcpy(ad<int8_t>(a), r->data, size_t(r->size)); return a; }
+    return nullptr;
+}
+
+static bool N_java_lang_Class_sub0(int32_t a, int32_t b) { O o{a, 0}; return is_kind(&o, b); }
+static O* N_java_lang_System_cpu() { return jstr(java_cpu); }
+
+static O* N_java_lang_System_programDirectory() { char b[4096]; const ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1); std::string s(b, n > 0 ? size_t(n) : 0); return jstr(s.substr(0, s.rfind('/')).c_str()); }
+
+static int32_t N_java_lang_Class_methods0() { int n = 0; while (method_table[n].name) ++n; return n; }
+
+// ---- files and processes
+static O* N_java_lang_System_directory() { char b[4096]; return jstr(getcwd(b, sizeof b) ? b : "/"); }
+static std::string zone_name_() {
+    if (const char* z = getenv("TZ"); z && *z && *z != ':') return z;
+    char b[512];
+    const ssize_t n = readlink("/etc/localtime", b, sizeof b - 1);
+    const std::string s(b, n > 0 ? size_t(n) : 0);
+    const size_t at = s.find("zoneinfo/");
+    return at == std::string::npos ? "UTC" : s.substr(at + 9);
+}
+static const std::string& zone_name() { static const std::string z = zone_name_(); return z; }  // (TZ is changed below)
+static O* N_java_util_TimeZone_name0() { return jstr(zone_name().c_str()); }
+static int32_t N_java_util_TimeZone_offset0(O* zone, int64_t second) {
+    static std::string now;
+    zone_name();
+    if (const std::string z = utf8(zone); z != now) now = z, setenv("TZ", z.c_str(), 1), tzset();
+    const time_t t = time_t(second);
+    tm l;
+    localtime_r(&t, &l);
+    return int32_t(l.tm_gmtoff);
+}
+static bool N_java_io_File_stat0(O* p, O* to) { struct stat t; if (stat(utf8(p).c_str(), &t) != 0) return false; int64_t* a = ad<int64_t>(to); a[0] = t.st_mode, a[1] = t.st_size, a[2] = int64_t(t.st_mtime) * 1000; return true; }
+static O* N_java_io_File_list0(O* p) {
+    DIR* d = opendir(utf8(p).c_str());
+    if (!d) return nullptr;
+    std::string all; int n = 0;
+    while (dirent* e = readdir(d)) if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) all.append(e->d_name, strlen(e->d_name) + 1), ++n;
+    closedir(d);
+    O* a = newarr<O*>(ID_A_java_lang_String, n);
+    const char* q = all.data();
+    for (int i = 0; i < n; ++i) { O* s = jstr(q); ad<O*>(a)[i] = s; q += strlen(q) + 1; }
+    return a;
+}
+static bool N_java_io_File_change0(int32_t what, O* a, O* b) {
+    const std::string p = utf8(a);
+    switch (what) {
+        case 0: return unlink(p.c_str()) == 0 || rmdir(p.c_str()) == 0;
+        case 1: return mkdir(p.c_str(), 0777) == 0;
+        case 2: return rename(p.c_str(), utf8(b).c_str()) == 0;
+        default: return access(p.c_str(), what == 5 ? 4 : what == 6 ? 2 : 1) == 0;
+    }
+}
+static int32_t N_java_lang_ProcessBuilder_start0(O* c, O* dir, O* out, O* err, bool merge) {
+    writer(1).flush();
+    std::string w, d = dir ? utf8(dir) : "", o = out ? utf8(out) : "", e = err ? utf8(err) : "";
+    for (int i = 0; i < len(c); ++i) { const std::string s = utf8(nn(ad<O*>(c)[i])); w.append(s.c_str(), s.size() + 1); }
+    char* argv[256]; int n = 0;
+    for (size_t i = 0; i < w.size() && n < 255; i += strlen(w.data() + i) + 1) argv[n++] = w.data() + i;
+    argv[n] = nullptr;
+    const pid_t pid = fork();
+    if (pid) return pid;
+    if (!d.empty() && chdir(d.c_str()) != 0) _exit(127);
+    if (!o.empty()) { const int f = open(o.c_str(), 01101, 0666); if (f < 0) _exit(127); dup2(f, 1); }
+    if (merge) dup2(1, 2);
+    else if (!e.empty()) { const int f = open(e.c_str(), 01101, 0666); if (f < 0) _exit(127); dup2(f, 2); }
+    execvp(argv[0], argv);
+    _exit(127);
+}
+static int32_t N_java_lang_ProcessBuilder_wait0(int32_t pid, bool now) { int s = 0; const pid_t r = waitpid(pid, &s, now ? 1 : 0); return r == 0 ? -1 : r < 0 ? 255 : (s & 0x7f) ? 128 + (s & 0x7f) : (s >> 8) & 255; }
+static void N_java_lang_ProcessBuilder_kill0(int32_t pid) { kill(pid, 15); }
+static int32_t N_java_lang_ProcessBuilder_pid0() { return getpid(); }
+
+// ---- threads and references
+static void clear_references() {
+    size_t k = 0;
+    for (size_t i = 0; i < weak_n; ++i) {
+        auto* r = (C_java_lang_ref_Reference*)weak_list[i];
+        O* o = r->f_referent;
+        const size_t at = size_t((char*)o - heap_lo);
+        if (!o || at >= blocks_used * block_size || marked(at >> 4)) continue;
+        r->f_referent = nullptr;
+        if (r->f_queue) r->f_next = weak_pending, weak_pending = (O*)r, ++k;
+    }
+}
+static O* N_java_lang_ref_Reference_pending() { O* o = weak_pending; weak_pending = nullptr; return o; }
+struct Start { O* java; };
+static void thread_list(Thr* t, bool add) { if (add) t->next = threads, threads = t; else for (Thr** p = &threads; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; } }
+static int live_threads;  // that keep the program running
+static void* thread_main(void* p) {
+    Thr* t = (Thr*)p;
+    me = t, t->base = (char*)__builtin_frame_address(0);
+    take_turn();
+    t->away = false;
+    try { M_java_lang_Thread_entry(t->java); } catch (Ex&) {}
+    thread_list(t, false);
+    give_turn();
+    return nullptr;
+}
+static void N_java_lang_Thread_start0(O* self) {
+    Thr* t = new Thr;
+    pthread_cond_init(&t->cv, nullptr);
+    t->java = self, t->away = true;
+    ((C_java_lang_Thread*)self)->f_handle = int64_t(uintptr_t(t));
+    thread_list(t, true);
+    pthread_attr_t a;
+    pthread_attr_init(&a), pthread_attr_setdetachstate(&a, 1), pthread_attr_setstacksize(&a, size_t(8) << 20);
+    pthread_t h;
+    if (pthread_create(&h, &a, thread_main, t) != 0) { thread_list(t, false); throw_new(OOM, "unable to create native thread"); }
+}
+static O* N_java_lang_Thread_current0() { return cur->java; }
+static void N_java_lang_Thread_main0(O* self) { main_thr.java = self, ((C_java_lang_Thread*)self)->f_handle = int64_t(uintptr_t(&main_thr)); }
+static bool N_java_lang_Thread_interrupted0(bool clear) { const bool r = cur->interrupted; if (clear) cur->interrupted = false; return r; }
+static void N_java_lang_Thread_interrupt0(int64_t h) { Thr* t = (Thr*)h; t->interrupted = true, wake(t); }
+static void N_java_lang_Thread_yield0() { yield_turn(); }
+static void N_java_lang_Thread_exits(int32_t n) { live_threads += n; }
+static int32_t N_java_lang_Thread_running() { return live_threads; }
+static void N_java_lang_System_sleep0(int64_t ns) { Thr* t = cur; for (const int64_t end = now_ns() + ns; !t->interrupted;) { const int64_t left = end - now_ns(); if (left <= 0) return; block(left); } }
+static void N_java_util_concurrent_locks_LockSupport_park0(int64_t ns) { Thr* t = cur; if (!t->permit && !t->interrupted) block(ns); t->permit = false; }
+static void N_java_util_concurrent_locks_LockSupport_unpark0(int64_t h) { Thr* t = (Thr*)h; t->permit = true, wake(t); }
+static void N_java_lang_Object_notify(O* o) { monitor_notify(o, false); }
+static void N_java_lang_Object_notifyAll(O* o) { monitor_notify(o, true); }
+static bool N_java_lang_Object_wait0(O* o, int64_t ns) { return monitor_wait(o, ns); }
+static bool N_java_lang_Thread_holdsLock(O* o) { Monitor* m = monitor_at(nn(o)); return m && m->owner == cur; }
+static bool N_jdk_internal_misc_Unsafe_casInt(O*, O* o, int64_t at, int32_t a, int32_t b) { int32_t* p = (int32_t*)((char*)o + at); if (*p != a) return false; *p = b; return true; }
+static bool N_jdk_internal_misc_Unsafe_casLong(O*, O* o, int64_t at, int64_t a, int64_t b) { int64_t* p = (int64_t*)((char*)o + at); if (*p != a) return false; *p = b; return true; }
+static bool N_jdk_internal_misc_Unsafe_casRef(O*, O* o, int64_t at, O* a, O* b) { O** p = (O**)((char*)o + at); if (*p != a) return false; *p = b; return true; }
+static O* N_jdk_internal_misc_Unsafe_getRef(O*, O* o, int64_t at) { return *(O**)((char*)o + at); }
+static void N_jdk_internal_misc_Unsafe_putRef(O*, O* o, int64_t at, O* v) { *(O**)((char*)o + at) = v; }
+static int64_t N_jdk_internal_misc_Unsafe_allocateMemory(O*, int64_t n) { return int64_t(uintptr_t(calloc(1, size_t(n) + 16))); }
+static void N_jdk_internal_misc_Unsafe_freeMemory(O*, int64_t p) { free((void*)p); }
+static void N_jdk_internal_misc_Unsafe_copy0(O*, O* a, int64_t i, O* b, int64_t j, int64_t n) { memmove((char*)b + j, (char*)a + i, size_t(n)); }
+
 // ---- start and end
 static void rt_start(int, char**) {
-    stack_base = (char*)__builtin_frame_address(0) + 4096;
+    main_thr.base = (char*)__builtin_frame_address(0) + 4096;
     extern char** environ;
-    if (uintptr_t top = uintptr_t(environ); uintptr_t(stack_base) > top) stack_base = (char*)top;
+    if (uintptr_t top = uintptr_t(environ); uintptr_t(main_thr.base) > top && top > uintptr_t(__builtin_frame_address(0))) main_thr.base = (char*)top;
+    me = &main_thr;
+    pthread_cond_init(&main_thr.cv, nullptr), pthread_cond_init(&turn, nullptr), pthread_mutex_init(&gate, nullptr);
     for (size_t n = size_t(1) << 36; !heap_lo; n >>= 1) {
         void* p = mmap(nullptr, n, 3, 0x4022, -1, 0);
         if (p == (void*)-1) { if (n < block_size * 16) _exit(1); continue; }
@@ -549,6 +1251,7 @@ static void rt_end() { M_java_lang_System_flush(); writer(1).flush(); }
 
 inline const char* const runtime_headers = R"RT(
 #include <csetjmp>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -560,7 +1263,12 @@ inline const char* const runtime_headers = R"RT(
 #include <clocale>
 #include <string>
 #include <sys/mman.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 )RT";
