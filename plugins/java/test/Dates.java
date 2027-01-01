@@ -1,0 +1,3 @@
+import java.time.*;
+import java.util.*;
+public class Dates { public static void main(String[] args) { LocalDate d = LocalDate.of(2027, 1, 1); System.out.println(d + " " + d.getDayOfWeek() + " " + d.plusDays(59) + " " + d.isLeapYear() + " " + d.minusMonths(11).lengthOfMonth() + " " + d.getDayOfYear()); Duration x = Duration.ofMinutes(135).plusSeconds(7); System.out.println(x + " " + x.toHours() + " " + LocalTime.of(23, 50).plus(x) + " " + Period.between(LocalDate.of(2024, 2, 29), d)); LocalDateTime t = LocalDateTime.of(2026, 12, 31, 23, 59, 58).plusSeconds(3); System.out.println(t + " " + t.isAfter(LocalDateTime.of(2026, 12, 31, 0, 0))); } }

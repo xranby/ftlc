@@ -1,0 +1,12 @@
+Circle[radius=1.0] has area 3.141592653589793
+Box[width=2.0, height=3.0] has area 6.0
+brown  *
+dog    *
+end    *
+fox    *
+jumps  *
+lazy   *
+over   *
+quick  *
+the    ***
+rc=0

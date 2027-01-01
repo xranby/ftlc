@@ -62,6 +62,8 @@ struct Out : Diags {
     String type;
     String decls;
     void declare(StringView text) { decls += text; }
+    // Other files the text is made from: with them changed it is made again.
+    Vec<String> reads;
 };
 
 enum class Holes : u8 { Dollar, Brace };
@@ -297,7 +299,7 @@ struct Plugin {
     void (*check)(const Program&, Diags&) = nullptr;
     void (*emit)(const Program&, Files&) = nullptr;
     void (*explain)(const Diag&, Explain&) = nullptr;
-    const char* support_headers[8] = {};
+    const char* support_headers[20] = {};
     const char* attributes[8] = {};
     const char* collects[8] = {};
     const char* entries[8] = {};

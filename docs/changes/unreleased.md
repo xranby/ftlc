@@ -47,3 +47,7 @@
 - Several files at once: a header read again by a second file may have a function template named like one of `std`, as
   `clamp`, with the whole standard library included.
 - Several files at once need less memory when their headers have many static variables: 180 files of HotSpot take half.
+- New, experimental: the [java plugin](../plugins.md#java-java-programs-compiled-ahead-of-time) compiles Java programs ahead of
+  time, without a JVM or `javac`.
+- Plugins: a provider can name other files it reads (`Out::reads`), and a file with a provider's extension can be an input of
+  its own.

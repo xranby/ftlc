@@ -1,7 +1,7 @@
 # MIT License, see LICENSE
 # Copyright (c) 2026 Rysana, Inc.
 
-# Builds ./ftlc-plugins: ftlc with the plugins listed in plugins/ftlc_plugins.inc (all eight when it is missing).
+# Builds ./ftlc-plugins: ftlc with the plugins listed in plugins/ftlc_plugins.inc (all nine when it is missing).
 # Usage: sh plugins/build.sh, from any directory. FTLC names the ftlc to build with (default: ftlc on the PATH).
 set -e
 ftlc=$(command -v "${FTLC:-ftlc}") || { echo "plugins/build.sh: no ftlc: install it or set FTLC" >&2; exit 1; }
@@ -18,7 +18,7 @@ case $(uname -s)-$(uname -m) in
 esac
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64; }
 [ -f plugins/ftlc_plugins.inc ] || printf '#include "%s"\n' data/json.cpp data/csv.cpp data/toml.cpp sql/sql.cpp \
-    regex/re.cpp si/si.cpp soa/soa.cpp layout/layout.cpp > plugins/ftlc_plugins.inc
+    regex/re.cpp si/si.cpp soa/soa.cpp layout/layout.cpp java/java.cpp > plugins/ftlc_plugins.inc
 
 # The generated sources, as in docs/build.md.
 mkdir -p build/gen
