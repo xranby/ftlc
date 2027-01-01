@@ -20,6 +20,7 @@ inline bool shared_output = false;
 inline bool shared_bare = false;
 // Set to export only what is declared visibility("default").
 inline bool hidden_visibility = false;
+inline bool export_stack_pointer = false;  // WebAssembly: a host may run several stacks
 // Set by -z undefs: a function of a shared library that nothing defines is whatever is loaded by that name, or null.
 inline bool allow_undefined = false;
 inline String shared_soname;

@@ -164,7 +164,7 @@ What does not: stack traces (an exception prints its name, message and causes), 
 text from right to left, and `assert` (as with `java` by itself). Endless recursion ends with a crash, not a
 `StackOverflowError`. Threads take turns: one runs Java at a time. A method of OpenJDK's library that asks for something
 that is not here throws an `UnsupportedOperationException` that says what, if the program gets there;
-`FTLC_JAVA_SKIPPED=1` lists them while compiling. Linux on x86-64 and arm64 only.
+`FTLC_JAVA_SKIPPED=1` lists them while compiling. Linux on x86-64 and arm64, and web pages.
 
 What a program only finds by its name as it runs is not seen by the compiler. `FTLC_JAVA_LIBRARY` names files, separated by
 `:`, that say so, and can have classes that take the place of others, as `plugins/java/library.java` does:
@@ -177,6 +177,30 @@ What a program only finds by its name as it runs is not seen by the compiler. `F
 ```
 
 `JAVA_OPTIONS` has Java's `-D` options when the program runs. The heap may grow to half of the computer's memory; `JAVA_MAX_HEAP_MB` sets another limit.
+
+Native methods can be compiled together with the program instead of loaded: `FTLC_JAVA_NATIVE` names their C and C++ files,
+separated by `:`, whose `Java_...` functions are then called directly. `System.loadLibrary` is content with that.
+
+```sh
+FTLC_JAVA_NATIVE=natives.c ./ftlc-plugins -I$JAVA_HOME/include -I$JAVA_HOME/include/linux \
+    -include plugins/java/ftlc_jni.h natives.c Main.java -o main
+```
+
+### In a web page
+
+An ftlc for wasm32-wasi that was built with the plugin makes a WebAssembly module of a Java program, its garbage collector
+and threads included. A page has one thread, so each of Java's is a stack that the browser puts aside while another has its
+turn, by JavaScript Promise Integration (Chrome and Edge from 137). Compile with `-Wl,--export=__stack_pointer`; the page's half is
+`plugins/java/ftlc_java.js`:
+
+```js
+const java = javaThreads();                 // javaThreads.trace = true shows where exceptions are thrown
+const { instance } = await WebAssembly.instantiate(bytes, { java: java.imports, wasi_snapshot_preview1: wasi });
+await java.run(instance.exports);           // until main has ended
+```
+
+There are no processes, no `java.lang.foreign` and no native libraries there but those compiled with the program. They may sleep by
+`ftlc_java_sleep(double milliseconds)`, and wait until the page has shown a picture by `ftlc_java_frame()`.
 
 `sh plugins/java/test/run.sh` compiles the test programs beside it and compares what they print with what OpenJDK's JVM
 printed.

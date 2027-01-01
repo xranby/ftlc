@@ -2177,7 +2177,8 @@ bool Parser::build_fn_dispatchers() {
         if (data_arms) {
             ext = fns;
             for (Func* f : fp_data_fns_)
-                if (Type* vt = visible_func_type(f); vt_key(vt) != sk && vt->params.size() == info.fty->params.size())
+                if (Type* vt = visible_func_type(f); vt_key(vt) != sk && vt->params.size() == info.fty->params.size()
+                    && !contains(fns, f))
                     ext.push_back(f);
             all = &ext;
         }

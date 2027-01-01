@@ -7,13 +7,15 @@
 namespace {
 
 void provide(const Ftl::Plugin::FileIn& in, Ftl::Plugin::Out& out) {
-    const char *more = getenv("FTLC_JAVA_PATH"), *lib = getenv("FTLC_JAVA_LIBRARY");
+    const char *more = getenv("FTLC_JAVA_PATH"), *lib = getenv("FTLC_JAVA_LIBRARY"), *natives = getenv("FTLC_JAVA_NATIVE");
 #if defined(FTL_ARCH_A64)
-    constexpr bool arm64 = true;
+    constexpr const char* arch = "arm64";
+#elif defined(FTL_ARCH_WASM32) || defined(FTL_ARCH_WASM64)
+    constexpr const char* arch = "wasm";
 #else
-    constexpr bool arm64 = false;
+    constexpr const char* arch = "x64";
 #endif
-    JavaAot::Result r = JavaAot::compile(std::string(in.path), std::string(in.bytes), more ? more : "", lib ? lib : "", arm64);
+    JavaAot::Result r = JavaAot::compile(std::string(in.path), std::string(in.bytes), more ? more : "", lib ? lib : "", natives ? natives : "", arch);
     for (const std::string& f : r.read)
         if (f != in.path) out.reads.push_back(f);
     if (getenv("FTLC_JAVA_SKIPPED"))

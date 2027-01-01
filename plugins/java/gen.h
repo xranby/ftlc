@@ -63,7 +63,7 @@ struct Code : Gen {
             r.parts.resize(k - 1), r.parts.back() = konst(c);
         }
         if (!dry) make(String_->c);
-        r.c = "({O* p[]={";
+        r.fx |= allocates, r.c = "({O* p[]={";
         for (X& x : r.parts) r.fx |= x.fx | (prim(x.t) || x.t == String_ ? 0u : unsigned(WH | RH)), r.c += str_part(x) + ",";
         r.c += "};catn(p," + std::to_string(r.parts.size()) + ");})";
         return r;
@@ -234,7 +234,7 @@ struct Code : Gen {
             if (n->l->k == K::Field && clash(f.fx & ~unsigned(RH), v.fx)) {
                 string q = "q" + std::to_string(++uid);
                 X r = v;
-                r.c = "({auto*" + q + "=&" + f.c + ";*" + q + "=" + v.c + ";})", r.fx |= f.fx | WH, r.t = f.t;
+                r.c = string(wasm ? "({auto*volatile " : "({auto*") + q + "=&" + f.c + ";*" + q + "=" + v.c + ";})", r.fx |= f.fx | WH, r.t = f.t;
                 return r;
             }
             X r = v;
@@ -261,7 +261,7 @@ struct Code : Gen {
             r.fx = w.fx | RL | WL;
             if (post) {
                 string o = "o" + std::to_string(++uid);
-                r.c = "({" + cty(p.t) + " " + o + "=" + p.c + ";" + p.c + "=" + w.c + ";" + o + ";})";
+                r.c = "({" + vty(p.t) + " " + o + "=" + p.c + ";" + p.c + "=" + w.c + ";" + o + ";})";
             } else r.c = "(" + p.c + "=" + w.c + ")";
             return r;
         }
@@ -269,7 +269,7 @@ struct Code : Gen {
         old.c = o;
         X w = conv(op(old), p.t, true);
         r.fx = w.fx | p.fx | RH | WH;
-        r.c = "({auto*" + q + "=&" + p.c + ";" + cty(p.t) + " " + o + "=*" + q + ";*" + q + "=" + w.c + ";" + (post ? o : "*" + q) + ";})";
+        r.c = string(wasm ? "({auto*volatile " : "({auto*") + q + "=&" + p.c + ";" + vty(p.t) + " " + o + "=*" + q + ";*" + q + "=" + w.c + ";" + (post ? o : "*" + q) + ";})";
         return r;
     }
     X unary(N* n) {
@@ -297,17 +297,17 @@ struct Code : Gen {
     // ---- arrays
     X new_array(T* a, const vector<X>& v) {  // {..} of type a
         X r;
-        r.t = a, r.nn = true, r.fx = RH;
+        r.t = a, r.nn = true, r.fx = RH | allocates;
         bool consts = prim(a->e) && v.size() >= 8;
         for (const X& x : v) r.fx |= x.fx, consts &= x.cv.t != 0;
         const string e = cty(a->e), n = std::to_string(v.size()), i = std::to_string(++uid);
         if (consts) {
             r.c = "({static const " + e + " k" + i + "[]={";
             for (const X& x : v) r.c += x.c + ",";
-            r.c += "};arrlit(" + array_id(a) + ",k" + i + "," + n + ");})";
+            r.c += "};garrlit(" + array_id(a) + ",k" + i + "," + n + ");})";
             return r;
         }
-        r.c = "({O*a" + i + "=newarr<" + e + ">(" + array_id(a) + "," + n + ");";
+        r.c = "({Ref a" + i + "=gnewarr<" + e + ">(" + array_id(a) + "," + n + ");";
         for (size_t k = 0; k < v.size(); ++k) r.c += "ad<" + e + ">(a" + i + ")[" + std::to_string(k) + "]=" + v[k].c + ";";
         r.c += "a" + i + ";})";
         return r;
@@ -327,7 +327,7 @@ struct Code : Gen {
         vector<X> d;
         for (N* q : n->c) d.push_back(conv(value(q), I));
         X r;
-        if (d.size() == 1) r = seq(d, t, RH | WH, [&](auto& c) { return "newarr<" + cty(t->e) + ">(" + array_id(erase(t)) + "," + c[0] + ")"; });
+        if (d.size() == 1) r = seq(d, t, RH | WH, [&](auto& c) { return "gnewarr<" + cty(t->e) + ">(" + array_id(erase(t)) + "," + c[0] + ")"; });
         else {
             string ids;
             T* q = erase(t);
@@ -335,7 +335,7 @@ struct Code : Gen {
             r = seq(d, t, RH | WH, [&](auto& c) {
                 string s;
                 for (auto& x : c) s += (s.empty() ? "" : ",") + x;
-                return "({static const int i[]={" + ids + "};int d[]={" + s + "};newmulti(i,d," + std::to_string(c.size()) + ");})";
+                return "({static const int i[]={" + ids + "};int d[]={" + s + "};gnewmulti(i,d," + std::to_string(c.size()) + ");})";
             });
         }
         r.nn = true;
@@ -602,12 +602,13 @@ struct Code : Gen {
         if (dry) epoch = enter_epoch(l, ps);
         fn = f;
         push();
-        string params;
+        string params, keep;
         for (size_t i = 0; i < l->c.size(); ++i) {
             T* t = l->c[i]->ty ? type(l->c[i]->ty, sc, cls, cls->src) : i < ps.size() ? ps[i] : Object_;
             Var* v = new Var{l->c[i]->s, mangle(l->c[i]->s) + "_" + std::to_string(++uid), t, f};
             sc->v[v->name] = v;
-            params += "," + cty(t) + " " + v->c;
+            params += "," + cty(t) + " " + v->c + (ref(t) ? "_p" : "");
+            if (ref(t)) keep += "[[maybe_unused]] Ref " + v->c + "=" + v->c + "_p;";
         }
         string code;
         out = &code;
@@ -630,10 +631,10 @@ struct Code : Gen {
         const string n = "L" + std::to_string(++uid);
         last_lambda = n, last_fn = f;
         string pre;
-        if (f->self_used || !f->caps.empty()) pre += "O*ls=self;";
-        for (Var* v : f->caps) pre += "[[maybe_unused]] " + cty(v->t) + " " + v->c + "=((C_" + n + "*)ls)->c_" + v->c + ";";
+        if (f->self_used || !f->caps.empty()) pre += "Ref ls=self;";
+        for (Var* v : f->caps) pre += "[[maybe_unused]] " + vty(v->t) + " " + v->c + "=((C_" + n + "*)ls)->c_" + v->c + ";";
         if (f->self_used) pre += "self=((C_" + n + "*)ls)->o0;";
-        body = "static " + cty(ret) + " M_" + n + "(O* self" + params + "){\n" + pre + "\n" + declared(f->decls, code) + code;
+        body = "static " + cty(ret) + " M_" + n + "(O* self_p" + params + "){\n[[maybe_unused]] Ref self=self_p;" + keep + pre + "\n" + declared(f->decls, code) + code;
         if (ret->k != 'V') body += "__builtin_unreachable();\n";
         body += "}\n";
         protos += "static " + cty(ret) + " M_" + n + "(O* self" + params + ");\n";
@@ -647,7 +648,7 @@ struct Code : Gen {
         if (!ft.m) err(n, "a " + show(want) + " is not a functional interface, so it cannot be a lambda");
         if (ft.ps.size() != n->c.size()) err(n, "this lambda has " + std::to_string(n->c.size()) + " parameters where " + show(want) + " has " + std::to_string(ft.ps.size()));
         X x;
-        x.t = want, x.nn = true, x.fx = RH | RL;
+        x.t = want, x.nn = true, x.fx = RH | RL | allocates;
         if (dry) { x.c = "lambda"; return x; }
         string body;
         vector<X> rets;
@@ -667,7 +668,7 @@ struct Code : Gen {
         make(c);
         if (f->caps.empty() && !f->self_used) { x.c = "((O*)&LO_" + name + ")"; return x; }
         string q = "l" + std::to_string(++uid);
-        x.c = "({O*" + q + "=mk_obj(sizeof(C_" + name + "),ID_" + name + ");";
+        x.c = "({Ref " + q + "=gmk_obj(sizeof(C_" + name + "),ID_" + name + ");";
         if (f->self_used) x.c += "((C_" + name + "*)" + q + ")->o0=" + self(n) + ";";
         for (Var* v : f->caps) x.c += "((C_" + name + "*)" + q + ")->c_" + v->c + "=" + var_code(v) + ";";
         x.c += q + ";})";
@@ -1245,7 +1246,7 @@ struct Code : Gen {
                 if (fn->ret->k == 'V') err(n, "this method returns nothing (void)");
                 string c = conv(x, fn->ret).c;
                 if (!in_finally()) { *out += "return " + c + ";\n"; return; }
-                if (!fn->rv) fn->rv = true, fn->decls += cty(fn->ret) + " rv{};\n";
+                if (!fn->rv) fn->rv = true, fn->decls += vty(fn->ret) + " rv{};\n";
                 *out += "rv=" + c + ";\n";
                 jump('r', "");
                 return;
@@ -1287,13 +1288,13 @@ struct Code : Gen {
         if (!n->c.empty()) return with_resources(n);
         string id = std::to_string(++uid);
         if (n->x) {
-            fn->decls += "int32_t act_" + id + "{};\nO* fx_" + id + "{};\n";
+            fn->decls += "int32_t act_" + id + "{};\nRef fx_" + id + "{};\n";
             fn->jumps.push_back({'F', uid, {}});
             *out += "act_" + id + "=0;\ntry{\n";
         }
         string q = std::to_string(++uid);
         if (!n->d.empty()) {
-            fn->decls += "O* x_" + q + "{};\nint32_t c_" + q + "{};\n";
+            fn->decls += "Ref x_" + q + "{};\nint32_t c_" + q + "{};\n";
             *out += "c_" + q + "=0;\ntry{\n";
         }
         stmt(n->l);

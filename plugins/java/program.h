@@ -88,7 +88,38 @@ struct Program : Code {
         std::replace(s.begin(), s.end(), '.', '/');
         return s;
     }
+    string jni_type(T* t) {
+        t = erase(t);
+        switch (t->k) {
+            case 'V': return "void";
+            case 'Z': return "unsigned char";
+            case 'B': return "signed char";
+            case 'C': return "unsigned short";
+            case 'S': return "short";
+            case 'I': return "int";
+            case 'J': return wasm ? "long long" : "long";  // (by jni_md.h: _LP64)
+            case 'F': return "float";
+            case 'D': return "double";
+            case 'A':
+                switch (erase(t->e)->k) {
+                    case 'Z': return "_jbooleanArray*";
+                    case 'B': return "_jbyteArray*";
+                    case 'C': return "_jcharArray*";
+                    case 'S': return "_jshortArray*";
+                    case 'I': return "_jintArray*";
+                    case 'J': return "_jlongArray*";
+                    case 'F': return "_jfloatArray*";
+                    case 'D': return "_jdoubleArray*";
+                    default: return "_jobjectArray*";
+                }
+            default: break;
+        }
+        const string n = t->k == 'L' ? t->c->full : "";
+        return n == "java.lang.Class" ? "_jclass*" : n == "java.lang.String" ? "_jstring*" : n == "java.lang.Throwable" ? "_jthrowable*" : "_jobject*";
+    }
+    string jni_types;
     bool jni_used = false;
+    std::unordered_set<string> natives;  // those compiled together with the program
     void gen_jni(Meth* m) {  // a method that a library has
         jni_used = true;
         string d, as, cs = "void*,O*", n = "Java_" + jni_name(m->cls->binary) + "_" + jni_name(m->name);
@@ -100,6 +131,19 @@ struct Program : Code {
         const bool v = m->ret->k == 'V', z = m->ret->k == 'Z', away = blocking.contains({m->cls->full, m->name});
         const string rt = z ? "uint8_t" : cty(m->ret);
         protos += head(m, false) + ";\n";
+        const string full = n + "__" + jni_name(d), linked = natives.contains(n) ? n : natives.contains(full) ? full : "";
+        if (!linked.empty()) {  // as jni.h has the types: it may be C++ that is compiled with this
+            string types = "JNIEnv_*," + string(m->is(Static) ? "_jclass*" : "_jobject*"), given;
+            for (size_t i = 0; i < m->ps.size(); ++i) {
+                const string t = jni_type(m->ps[i]);
+                types += "," + t, given += ",(" + t + ")a" + std::to_string(i);
+            }
+            if (jni_types.empty()) protos += jni_types = "struct JNIEnv_;class _jobject;class _jclass;class _jstring;class _jthrowable;class _jarray;class _jobjectArray;class _jbooleanArray;class _jbyteArray;class _jcharArray;class _jshortArray;class _jintArray;class _jlongArray;class _jfloatArray;class _jdoubleArray;\n";
+            protos += "extern \"C\" " + jni_type(m->ret) + " " + linked + "(" + types + ");\n";
+            bodies += head(m, true) + "{if(!jni_table[6])[[unlikely]]jni_start();" + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=(" + rt + ")") + linked + "((JNIEnv_*)&jni_env,(" + (m->is(Static) ? "_jclass*" : "_jobject*") + ")self" + given + ");" + (away ? "enter_again();" : "") + "jni_check();" + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
+            return;
+        }
+        if (wasm) { bodies += head(m, true) + "{throw_new(ULE," + quoted(n) + ");}\n"; return; }
         bodies += head(m, true) + "{static " + rt + "(*f)(" + cs + ");if(!f)[[unlikely]]f=(" + rt + "(*)(" + cs + "))jni_find(" + quoted(n) + "," + quoted(n + "__" + jni_name(d)) + ");"
             + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=") + "f(&jni_env,self" + as + ");" + (away ? "enter_again();" : "") + "jni_check();"
             + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
@@ -121,20 +165,21 @@ struct Program : Code {
         }
         enter(m->cls, m->is(Static), m->ret);
         for (T* t : m->tp) sc->tv[t->name] = t;
-        string ps, code;
+        string ps, code, keep = m->is(Static) ? "" : "[[maybe_unused]] Ref self=self_p;";
         out = &code;
         for (size_t i = 0; i < m->ps.size(); ++i) {
             Var* v = new Var{m->d->params[i]->s, mangle(m->d->params[i]->s) + "_" + std::to_string(++uid), m->ps[i], fn};
             sc->v[v->name] = v;
-            ps += "," + cty(v->t) + " " + v->c;
+            ps += "," + cty(v->t) + " " + v->c + (ref(v->t) ? "_p" : "");
+            if (ref(v->t)) keep += "[[maybe_unused]] Ref " + v->c + "=" + v->c + "_p;";
             if (ref(v->t) && m->name != "<init>" && !m->is(Static) && narrower(m, i)) code += "cast_" + test(v->t) + "(" + v->c + ");\n";
         }
         push();
         if (m->is(Sync_)) code += "Synchronized sy(" + (m->is(Static) ? "class_obj(" + type_id(mk('L', m->cls)) + ")" : string("self")) + ");\n", all_used();
         if (m->name == "<init>") gen_ctor(m);
         else stmt(m->d->body);
-        string sg = "static " + cty(m->ret) + " " + m->c + "(" + (m->is(Static) ? ps.empty() ? "" : ps.substr(1) : "O* self" + ps) + ")";
-        bodies += sg + "{\n" + declared(fn->decls, code) + code;
+        string sg = "static " + cty(m->ret) + " " + m->c + "(" + (m->is(Static) ? ps.empty() ? "" : ps.substr(1) : "O* self_p" + ps) + ")";
+        bodies += sg + "{\n" + keep + "\n" + declared(fn->decls, code) + code;
         if (m->ret->k != 'V' && !ends_sure(m->d->body)) bodies += "__builtin_unreachable();\n";
         bodies += "}\n";
     }
@@ -244,7 +289,7 @@ struct Program : Code {
             }
         }
         protos += "static void II_" + c->c + "(O*);\n";
-        bodies += "static void II_" + c->c + "(O* self){\n" + declared(fn->decls, code) + code + "}\n";
+        bodies += "static void II_" + c->c + "(O* self_p){\n[[maybe_unused]] Ref self=self_p;" + declared(fn->decls, code) + code + "}\n";
     }
     void static_chunk(Cls* c, int order, const std::function<void()>& f) {
         if (tolerant(c, c->simple + " static {}", [&] { static_chunk_(c, order, f); })) return;
@@ -441,18 +486,19 @@ struct Program : Code {
         if (!jni_used) { size_t x = after.find("#JNI#"), y = after.find("#ENDJNI#"); after.erase(x, y - x); }
         else after.erase(after.find("#JNI#"), 5);
         after.erase(after.find("#ENDJNI#"), 8);
+        if (size_t x = after.find("NATIVES_LINKED"); x != string::npos) after.replace(x, 14, natives.empty() ? "false" : "true");
         o += after;
         dispatch_out(o, order, arr_ids, next);
         inits_out(o);
         for (Meth* m : factories) {
             Cls* c = m->cls;
-            string ps, in, as;
+            string ps, in, as, held;
             const bool en = is_enum(c);
             if (en) ps += ",O* nm,int32_t od", in += "((C_java_lang_Enum*)t)->f_name=nm;((C_java_lang_Enum*)t)->f_ordinal=od;";
-            if (c->inner) ps += ",O* o0", in += obj(c, "t") + "->o0=o0;";
-            for (Var* v : c->caps) ps += "," + cty(v->t) + " c_" + v->c, in += obj(c, "t") + "->c_" + v->c + "=c_" + v->c + ";";
-            for (size_t i = 0; i < m->ps.size(); ++i) ps += "," + cty(m->ps[i]) + " a" + std::to_string(i), as += ",a" + std::to_string(i);
-            o += "static O* K_" + m->c + "(" + (ps.empty() ? "" : ps.substr(1)) + "){O*t=mk_obj(sizeof(" + c->cname() + "),ID_" + c->c + ");" + in + m->c + "(t" + as + ");return t;}\n";
+            if (c->inner) ps += ",O* o0", held += "Ref ho=o0;", in += obj(c, "t") + "->o0=ho;";
+            for (Var* v : c->caps) ps += "," + cty(v->t) + " c_" + v->c, held += ref(v->t) ? "Ref h_" + v->c + "=c_" + v->c + ";" : "", in += obj(c, "t") + "->c_" + v->c + "=" + (ref(v->t) ? "h_" : "c_") + v->c + ";";
+            for (size_t i = 0; i < m->ps.size(); ++i) ps += "," + cty(m->ps[i]) + " a" + std::to_string(i), held += ref(m->ps[i]) ? "Ref r" + std::to_string(i) + "=a" + std::to_string(i) + ";" : "", as += (ref(m->ps[i]) ? ",r" : ",a") + std::to_string(i);
+            o += "static O* K_" + m->c + "(" + (ps.empty() ? "" : ps.substr(1)) + "){" + held + "Ref t=gmk_obj(sizeof(" + c->cname() + "),ID_" + c->c + ");" + in + m->c + "(t" + as + ");return t;}\n";
         }
         o += bodies;
         o += tables_out();
@@ -527,7 +573,7 @@ struct Program : Code {
             int elem = 0, w = 0, flags = 0, super = 0;
             if (t->k == 'A') {
                 elem = prim(t->e) ? int(string("ZBSCIJFD").find(t->e->k)) + 1 : t->e->k == 'A' ? arr_ids.at(t->e) : ids[t->e->c].first;
-                w = prim(t->e) ? width[string("ZBSCIJFD").find(t->e->k)] : 8;
+                w = prim(t->e) ? width[string("ZBSCIJFD").find(t->e->k)] : -2;
                 if (ref(t->e) && t->e != Object_) store = "is_" + tests.at(t->e);
                 super = ids[Object_->c].first, flags = 2;
             } else {
@@ -549,7 +595,7 @@ struct Program : Code {
                     w = -1;
                 }
             }
-            rows += "{\"" + java_name(t) + "\"," + std::to_string(arr_of(t)) + "," + std::to_string(elem) + "," + (w < 0 ? "sizeof(" + t->c->cname() + ")" : std::to_string(w)) + "," + refs + ","
+            rows += "{\"" + java_name(t) + "\"," + std::to_string(arr_of(t)) + "," + std::to_string(elem) + "," + (w == -2 ? string("sizeof(O*)") : w < 0 ? "sizeof(" + t->c->cname() + ")" : std::to_string(w)) + "," + refs + ","
                  + store + "," + std::to_string(flags) + "," + std::to_string(super) + "," + values + "},\n";
         }
         o += body + "const KI kinfo[]={" + rows + "};\n";
@@ -558,14 +604,14 @@ struct Program : Code {
         o += "default:for(int k=o?o->id:0;k;k=kinfo[k].super)if(k==id)return true;return false;}}\n";
     }
     string throw_out() {
-        string s = "[[noreturn,gnu::cold,gnu::noinline]] static void throw_new(int k,const char*m){O*t=m?jstr(m):nullptr;O*e;switch(k){";
+        string s = "[[noreturn,gnu::cold,gnu::noinline]] static void throw_new(int k,const char*m){Ref t=m?jstr(m):nullptr;Ref e;switch(k){";
         int k = 0;
         for (const char* n : made_by_runtime) {
             Meth* m = thrown[n];
             s += (size_t(k) + 1 == std::size(made_by_runtime) ? "default" : "case " + std::to_string(k)) + ":e=mk_obj(sizeof(" + m->cls->cname() + "),ID_" + m->cls->c + ");" + m->c + "(e,t" + (m->ps.size() == 2 ? ",nullptr" : "") + ");break;\n";
             ++k;
         }
-        return "static O* jstr(const char*);\n" + s + "}throw Ex(e);}\n";
+        return "static O* jstr(const char*);\n" + s + "}jthrow(e);}\n";
     }
     void dispatch_out(string& o, const vector<Cls*>& order, const std::map<T*, int>& arr_ids, int n) {
         (void)order, (void)arr_ids;

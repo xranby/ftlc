@@ -173,13 +173,13 @@ struct Gen : World {
     Scope* push() { Scope* s = new Scope; s->up = sc, s->fn = fn; return sc = s; }
     Var* declare(const string& name, T* t) {
         Var* v = new Var{name, mangle(name) + "_" + std::to_string(++uid), t, fn};
-        fn->decls += "[[maybe_unused]] " + cty(t) + " " + v->c + "{};\n";
+        fn->decls += "[[maybe_unused]] " + vty(t) + " " + v->c + "{};\n";
         if (name != "_") sc->v[name] = v;
         return v;
     }
     string temp(T* t, const char* base = "t") {
         string n = string(base) + std::to_string(++uid);
-        fn->decls += "[[maybe_unused]] " + cty(t) + " " + n + "{};\n";
+        fn->decls += "[[maybe_unused]] " + vty(t) + " " + n + "{};\n";
         return n;
     }
     static bool clash(unsigned a, unsigned b) {
@@ -199,7 +199,7 @@ struct Gen : World {
         for (size_t i = 0; i < v.size(); ++i) {
             if (!v[i].fx) continue;
             string n = "e" + std::to_string(++uid);
-            r.c += cty(v[i].t) + " " + n + "=" + v[i].c + ";", c[i] = n;
+            r.c += vty(v[i].t) + " " + n + "=" + v[i].c + ";", c[i] = n;
         }
         r.c += build(c) + ";})";
         return r;
@@ -299,7 +299,7 @@ struct Gen : World {
         Meth* m = static_method(box(p)->c->full, "valueOf", {p});
         reach(m);
         X r;
-        r.c = m->c + "(" + x.c + ")", r.t = box(p), r.fx = x.fx | RH, r.nn = true;
+        r.c = m->c + "(" + x.c + ")", r.t = box(p), r.fx = x.fx | RH | allocates, r.nn = true;
         string i = init_class(m->cls);
         if (!i.empty()) r.c = "(" + i + r.c + ")";
         return r;

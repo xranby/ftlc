@@ -1910,7 +1910,8 @@ public final class Unsafe {
     public static final long ARRAY_DOUBLE_BASE_OFFSET = 16;
     public static final int ARRAY_DOUBLE_INDEX_SCALE = 8;
     public static final long ARRAY_OBJECT_BASE_OFFSET = 16;
-    public static final int ARRAY_OBJECT_INDEX_SCALE = 8;
+    private static native int refSize();
+    public static final int ARRAY_OBJECT_INDEX_SCALE = refSize();
     public native byte getByte(Object o, long at);
     public native void putByte(Object o, long at, byte v);
     public native short getShort(Object o, long at);
@@ -1947,7 +1948,7 @@ public final class Unsafe {
     public void copyMemory(long a, long b, long n) { copy0(null, a, null, b, n); }
     public long objectFieldOffset(Class<?> c, String n) { return jdk.internal.access.SharedSecrets.getJavaLangAccess().offset(c, n); }
     public int arrayBaseOffset(Class<?> c) { return 16; }
-    public int arrayIndexScale(Class<?> c) { return c == boolean[].class || c == byte[].class ? 1 : c == short[].class || c == char[].class ? 2 : c == int[].class || c == float[].class ? 4 : 8; }
+    public int arrayIndexScale(Class<?> c) { return c == boolean[].class || c == byte[].class ? 1 : c == short[].class || c == char[].class ? 2 : c == int[].class || c == float[].class ? 4 : c == long[].class || c == double[].class ? 8 : ARRAY_OBJECT_INDEX_SCALE; }
     public void park(boolean abs, long ns) {}
     public boolean compareAndSetInt(Object o, long at, int a, int b) { return casInt(o, at, a, b); }
     public boolean weakCompareAndSetIntPlain(Object o, long at, int a, int b) { return casInt(o, at, a, b); }

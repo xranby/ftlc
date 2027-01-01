@@ -93,6 +93,8 @@ struct Cls {
 };
 
 struct World {
+    bool wasm = false;
+    unsigned allocates = 0;  // what taking memory does besides, where the collector only runs at some places
     static constexpr const char* path_hint = "FTLC_JAVA_PATH names the directories with Java source, such as OpenJDK's src/java.base/share/classes";
     vector<string> roots;  // directories with Java source
     std::function<const string*(const string&)> embedded;  // a library class of ours, by path
@@ -190,6 +192,8 @@ struct World {
             }
         }
     }
+    // Of a variable. WebAssembly keeps values where the collector cannot see them: there, references are told to stay in memory.
+    static string vty(const T* t) { const string s = cty(t); return s == "O*" ? "Ref" : s; }
     static string cty(const T* t) {
         switch (t->k) {
             case 'Z': return "bool"; case 'B': return "int8_t"; case 'S': return "int16_t"; case 'C': return "char16_t";

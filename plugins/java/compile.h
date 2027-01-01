@@ -49,7 +49,8 @@ struct Result {
 };
 
 // extra: directories with more source, OpenJDK's java.base among them, separated by ':'.
-inline Result compile(const string& path, const string& text, const string& extra, const string& libraries, bool arm64) {
+inline Result compile(const string& path, const string& text, const string& extra, const string& libraries, const string& natives, const string& arch) {
+    const bool wasm = arch == "wasm";
     static const Library own{string(library_text)};
     vector<Library> libs;
     vector<string> lib_files;
@@ -69,6 +70,14 @@ inline Result compile(const string& path, const string& text, const string& extr
         p->embedded = [&](const string& k) -> const string* { for (const Library& l : libs) if (auto* q = get(l.files, k)) return q; return nullptr; };
         p->patch = [&](const string& k) -> const string* { for (const Library& l : libs) if (auto* q = get(l.patches, k)) return q; return nullptr; };
         p->strict = getenv("FTLC_JAVA_STRICT") != nullptr;
+        p->wasm = wasm, p->allocates = wasm ? unsigned(WH) : 0u;
+        for (size_t i = 0; i < natives.size();) {  // what the C and C++ files beside it define
+            const size_t e = std::min(natives.find(':', i), natives.size());
+            string t;
+            if (World::read(natives.substr(i, e - i), t))
+                for (size_t k = t.find("Java_"); k != string::npos;) { size_t q = k; while (q < t.size() && (isalnum((unsigned char)t[q]) || t[q] == '_')) ++q; p->natives.insert(t.substr(k, q - k)); k = t.find("Java_", q); }
+            i = e + 1;
+        }
         for (const Library& l : libs)
             for (const vector<string>& w : l.blocking) for (size_t i = 1; i < w.size(); ++i) p->blocking.insert({w[0], w[i]});
         p->at_src = s;
@@ -128,16 +137,23 @@ inline Result compile(const string& path, const string& text, const string& extr
         }
         r.code = p->build(c);
         r.classes = p->used_list.size(), r.methods = p->reached_list.size();
-        auto swap = [&](const char* a, const char* b, bool keep) {
-            size_t x = r.code.find(a), y = r.code.find(b);
-            string in = r.code.substr(x + strlen(a), y - x - strlen(a));
-            r.code.replace(x, y - x, keep ? in : "");
-        };
         if (!p->failures.empty()) throw p->failures[0];
-        while (r.code.find("#AR64#") != string::npos) {
-            swap("#AR64#", "#X64#", arm64), swap("#X64#", "#END#", !arm64);
-            r.code.erase(r.code.find("#END#"), 5);
+        // "#IF name#", "#ELSE#", "#END#": for one processor or system.
+        string o;
+        vector<bool> on;
+        auto wanted = [&] { return std::all_of(on.begin(), on.end(), [](bool v) { return v; }); };
+        for (size_t at = 0;;) {
+            size_t x = at;
+            while ((x = r.code.find('#', x)) != string::npos && r.code.compare(x, 4, "#IF ") != 0 && r.code.compare(x, 6, "#ELSE#") != 0 && r.code.compare(x, 5, "#END#") != 0) ++x;
+            if (wanted()) o += r.code.substr(at, x == string::npos ? x : x - at);
+            if (x == string::npos) break;
+            const size_t n = r.code.find('#', x + 1);
+            if (r.code[x + 1] == 'I') on.push_back(r.code.compare(x + 4, n - x - 4, arch) == 0);
+            else if (r.code[x + 2] == 'L') on.back() = !on.back();
+            else on.pop_back();
+            at = n + 1;
         }
+        r.code = std::move(o);
     } catch (const Failure& f) {
         string t = f.text;
         if (f.src && !f.src->user && p->at_meth && t.find("(called by") == string::npos)

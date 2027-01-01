@@ -1,0 +1,10 @@
+true
+gamp null
+402524
+42
+[0, 9, 8, 7, 6, 0]
+2 x5
+not now
+outside
+NaN NaN 1.0 1024.0
+rc=0
