@@ -7,16 +7,26 @@
 namespace {
 
 void provide(const Ftl::Plugin::FileIn& in, Ftl::Plugin::Out& out) {
-    const char* more = getenv("FTLC_JAVA_PATH");
+    const char *more = getenv("FTLC_JAVA_PATH"), *lib = getenv("FTLC_JAVA_LIBRARY");
 #if defined(FTL_ARCH_A64)
     constexpr bool arm64 = true;
 #else
     constexpr bool arm64 = false;
 #endif
-    JavaAot::Result r = JavaAot::compile(std::string(in.path), std::string(in.bytes), more ? more : "", arm64);
+    JavaAot::Result r = JavaAot::compile(std::string(in.path), std::string(in.bytes), more ? more : "", lib ? lib : "", arm64);
     for (const std::string& f : r.read)
         if (f != in.path) out.reads.push_back(f);
-    if (r.problems.empty()) return out.code(r.code, 0);
+    if (getenv("FTLC_JAVA_SKIPPED"))
+        for (const std::string& s : r.skips) std::fprintf(stderr, "java: skipped %s\n", s.c_str());
+    if (r.problems.empty()) {
+        const size_t at = r.code.find("#RESOURCES#");
+        std::string head = r.code.substr(0, at);
+        for (const auto& [name, bytes] : r.resources) {
+            out.code(head + "{", 0), out.string(name, 0), out.code(",", 0), out.string(bytes, 0);
+            head = "," + std::to_string(bytes.size()) + "},";
+        }
+        return out.code(head + r.code.substr(at + 11), 0);
+    }
     for (const JavaAot::Problem& p : r.problems)
         if (p.file == in.path) in.error(unsigned(p.pos), p.text, unsigned(p.len));
         else in.error(0, p.file + ":" + std::to_string(p.line) + ": " + p.text);
@@ -25,4 +35,4 @@ void provide(const Ftl::Plugin::FileIn& in, Ftl::Plugin::Out& out) {
 }
 
 FTLC_PLUGIN({.name = "java", .providers = {".java"}, .provide = provide,
-             .support_headers = {"csetjmp", "cstdint", "cstdio", "cstdlib", "cstring", "cwctype", "cwchar", "algorithm", "charconv", "clocale", "string", "sys/mman.h", "fcntl.h", "time.h", "unistd.h"}});
+             .support_headers = {"csetjmp", "cstdarg", "cstdint", "cstdio", "cstdlib", "cstring", "cwctype", "cwchar", "algorithm", "charconv", "clocale", "string", "sys/mman.h", "dirent.h", "fcntl.h", "pthread.h", "signal.h", "sys/stat.h", "sys/wait.h", "time.h", "unistd.h"}});

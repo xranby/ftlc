@@ -76,7 +76,7 @@ struct Code : Gen {
         }
         if ((op == "==" || op == "!=") && ref(a.t) && ref(b.t)) {
             if (a.cv.t == 's' && b.cv.t == 's') return konst(int_const((a.cv.s == b.cv.s) == (op == "=="), 'Z'));
-            return seq({a, b}, Z, 0, [&](auto& c) { return "(" + c[0] + op + c[1] + ")"; });
+            return seq({unchecked(a), unchecked(b)}, Z, 0, [&](auto& c) { return "(" + c[0] + op + c[1] + ")"; });
         }
         auto un = [&](X& x) { if (!unbox(x.t)) err("the operator " + op + " does not take " + show(a.t) + " and " + show(b.t)); x = unboxed(x); };
         un(a), un(b);
@@ -364,6 +364,12 @@ struct Code : Gen {
     X emit(const Call& c, const X* recv, const vector<N*>& args, bool direct) {
         Meth* m = c.m;
         // A method that only gives a constant: what it switches off is not part of the program then.
+        if (args.empty() && m->name == "lookup" && m->cls->full == "java.lang.invoke.MethodHandles") {
+            N* q = node(K::Call, nullptr, "lookupIn");
+            N* l = node(K::ClassLit, nullptr);
+            l->ty = type_node(mk('L', cls), nullptr), q->l = type_ref(mk('L', m->cls), nullptr), q->c = {l};
+            return ex(q);
+        }
         if (args.empty() && !user_src(m->cls) && (m->is(Final | Private | Static) || m->cls->mods & Final) && m->d->body && m->d->body->c.size() == 1
             && m->d->body->c[0]->k == K::Return && m->d->body->c[0]->l && m->d->body->c[0]->l->k == K::Lit && m->d->body->c[0]->l->lit != 'n' && (!recv || !(recv->fx & (WL | WH))))
             return conv(lit(m->d->body->c[0]->l), m->ret);
@@ -492,6 +498,7 @@ struct Code : Gen {
         d->name = "<init>", d->body = new N{K::Block}, d->pos = c->d->pos;
         c->ctors.push_back(new Meth{"<init>", "M_" + c->c + "_new", c, d, 0});
     }
+    std::unordered_map<Meth*, Meth*> anon_super;  // the constructor an anonymous class passes its arguments to
     Meth* anon_ctor(Cls* c, Meth* super, const vector<T*>& ps) {
         MethodDecl* d = new MethodDecl;
         d->name = "<init>", d->body = new N{K::Block}, d->pos = c->d->pos;
@@ -501,9 +508,10 @@ struct Code : Gen {
             p->ty = type_node(ps[i], nullptr);
             d->params.push_back(p), call->c.push_back(node(K::Name, nullptr, p->s));
         }
-        if (super && !ps.empty()) { N* s = node(K::ExprS, nullptr); s->l = call; d->body->c.push_back(s); }
+        if (super) { N* s = node(K::ExprS, nullptr); s->l = call; d->body->c.push_back(s); }
         Meth* m = new Meth{"<init>", "M_" + c->c + "_new", c, d, 0};
         c->ctors.push_back(m);
+        if (super) anon_super[m] = super;
         return m;
     }
     X outer_of(Cls* c, N* given, N* at) {  // the enclosing instance a new object of class c gets
@@ -979,7 +987,7 @@ struct Code : Gen {
                 return r;
             }
             case K::InstOf: {
-                X x = value(n->l), r;
+                X x = unchecked(value(n->l)), r;
                 if (prim(x.t)) err(n, "instanceof needs an object");
                 r.t = Z;
                 if (n->ty) { r.c = "is_" + test(type(n->ty, sc, cls, cls->src)) + "(" + x.c + ")", r.fx = x.fx; return r; }
@@ -1057,7 +1065,7 @@ struct Code : Gen {
             x = ex(&q);
         } else x = ex(e, nullptr);
         if (x.kind != 'v') err(e, x.kind == 'p' ? "cannot find '" + x.pkg + "'" : "this is not a statement");
-        *out += x.c + ";\n";
+        *out += unchecked(x).c + ";\n";
     }
     static bool matches_when_false(N* c) { return c->k == K::Un ? c->s == "!" : c->k == K::Bin && c->s == "||" && (matches_when_false(c->l) || matches_when_false(c->r)); }
     void stmt(N* n) {
@@ -1258,7 +1266,13 @@ struct Code : Gen {
                 end_loop();
                 return;
             }
-            case K::Sync: { X x = value(n->l); *out += nn(x) + ";\n"; stmt(n->r); return; }
+            case K::Sync: {
+                X x = value(n->l);
+                *out += "{Synchronized sy" + std::to_string(++uid) + "(" + x.c + ");\n";
+                stmt(n->r);
+                *out += "}\n";
+                return;
+            }
             case K::Switch: {
                 if (!(n->mods & BlockBody)) return discard(n);
                 vector<X> none;

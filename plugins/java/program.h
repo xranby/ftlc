@@ -31,20 +31,92 @@ struct Program : Code {
         string p = params(m, names);
         return "static " + cty(m->ret) + " " + m->c + "(" + (m->is(Static) ? p.empty() ? "" : p.substr(1) : string("O*") + (names ? " self" : "") + p) + ")";
     }
+    bool strict = false;
+    // What one of the library's methods asks for and is not here is missed only if the program gets there.
+    template <class F> bool tolerant(Cls* c, const string& what, F f) {
+        if (strict || user_src(c)) { f(); return true; }
+        Fn* f0 = fn;
+        const size_t b = bodies.size(), p = protos.size(), made0 = made_list.size(), used0 = used_list.size();
+        try { f(); return true; } catch (const Failure& e) {
+            fn = f0;
+            bodies.resize(b), protos.resize(p);
+            // (its lambdas are gone with it)
+            for (auto* l : {&made_list, &used_list}) {
+                auto at = l->begin() + long(l == &made_list ? made0 : used0);
+                l->erase(std::remove_if(at, l->end(), [](Cls* k) { return k->lambda; }), l->end());
+            }
+            int line = 1;
+            if (e.src) for (int i = 0; i < e.pos && i < int(e.src->text.size()); ++i) line += e.src->text[i] == '\n';
+            skips.push_back(what + ": " + (e.src ? e.src->path.substr(e.src->path.rfind('/') + 1) + ":" + std::to_string(line) + ": " : "") + e.text);
+            return false;
+        }
+    }
+    vector<string> skips;
+    static string quoted(const string& s) { string o = "\""; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += c; } return o + "\""; }
     void gen_method(Meth* m) {
+        sig_of(m);
+        if (tolerant(m->cls, m->cls->simple + "." + m->name + (why.contains(m) ? " (from " + reached_by(m) + ")" : ""), [&] { gen_method_(m); })) return;
+        // (a signature that cannot be told has failed before)
+        protos += head(m, false) + ";\n";
+        bodies += head(m, true) + "{throw_new(UOE," + quoted(skips.back()) + ");}\n";
+    }
+    void sig_of(Meth* m) {
+        if (m->resolved) return;
+        try { sig(m); } catch (const Failure&) {
+            if (user_src(m->cls)) throw;
+            while (m->ps.size() < m->d->params.size()) m->ps.push_back(Object_);
+            if (!m->ret) m->ret = Object_;
+            m->resolved = true;
+        }
+    }
+    static string jni_name(const string& s) {
+        string o;
+        for (unsigned char c : s)
+            if (c == '.' || c == '/') o += '_';
+            else if (c == '_') o += "_1";
+            else if (c == ';') o += "_2";
+            else if (c == '[') o += "_3";
+            else if (isalnum(c)) o += char(c);
+            else { char b[8]; snprintf(b, sizeof b, "_0%04x", c); o += b; }
+        return o;
+    }
+    string descriptor(T* t) {
+        t = erase(t);
+        if (t->k == 'A') return "[" + descriptor(t->e);
+        if (t->k != 'L') return string(1, t->k);
+        string s = "L" + t->c->binary + ";";
+        std::replace(s.begin(), s.end(), '.', '/');
+        return s;
+    }
+    bool jni_used = false;
+    void gen_jni(Meth* m) {  // a method that a library has
+        jni_used = true;
+        string d, as, cs = "void*,O*", n = "Java_" + jni_name(m->cls->binary) + "_" + jni_name(m->name);
+        for (size_t i = 0; i < m->ps.size(); ++i) {
+            d += descriptor(m->ps[i]);
+            const bool z = m->ps[i]->k == 'Z';
+            cs += z ? ",uint8_t" : "," + cty(m->ps[i]), as += z ? ",uint8_t(a" + std::to_string(i) + ")" : ",a" + std::to_string(i);
+        }
+        const bool v = m->ret->k == 'V', z = m->ret->k == 'Z', away = blocking.contains({m->cls->full, m->name});
+        const string rt = z ? "uint8_t" : cty(m->ret);
+        protos += head(m, false) + ";\n";
+        bodies += head(m, true) + "{static " + rt + "(*f)(" + cs + ");if(!f)[[unlikely]]f=(" + rt + "(*)(" + cs + "))jni_find(" + quoted(n) + "," + quoted(n + "__" + jni_name(d)) + ");"
+            + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=") + "f(&jni_env,self" + as + ");" + (away ? "enter_again();" : "") + "jni_check();"
+            + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
+    }
+    void gen_method_(Meth* m) {
         Saved s(*this);
         at_meth = m;
         sig(m);
         if (m->is(Native)) {
             if (m->c == "N_java_lang_Class_values0") enum_values = true;
-            if (string(runtime_after).find(" " + m->c + "(") == string::npos) {
-                fail(m->cls->src, m->d->pos, "the native method " + m->cls->full + "." + m->name + " has no implementation here (called by " + reached_by(m) + ")");
-            }
+            if (string(runtime_after).find(" " + m->c + "(") == string::npos) gen_jni(m);
+            if (m->c == "N_java_lang_System_open1" || m->c.starts_with("N_java_lang_foreign_Linker")) jni_used = true;
             return;
         }
         protos += head(m, false) + ";\n";
         if (m->is(Abstract) || !m->d->body) {
-            bodies += head(m, true) + "{throw_new(6,\"abstract method\");}\n";
+            bodies += head(m, true) + "{throw_new(AME,\"abstract method\");}\n";
             return;
         }
         enter(m->cls, m->is(Static), m->ret);
@@ -58,6 +130,7 @@ struct Program : Code {
             if (ref(v->t) && m->name != "<init>" && !m->is(Static) && narrower(m, i)) code += "cast_" + test(v->t) + "(" + v->c + ");\n";
         }
         push();
+        if (m->is(Sync_)) code += "Synchronized sy(" + (m->is(Static) ? "class_obj(" + type_id(mk('L', m->cls)) + ")" : string("self")) + ");\n", all_used();
         if (m->name == "<init>") gen_ctor(m);
         else stmt(m->d->body);
         string sg = "static " + cty(m->ret) + " " + m->c + "(" + (m->is(Static) ? ps.empty() ? "" : ps.substr(1) : "O* self" + ps) + ")";
@@ -129,10 +202,16 @@ struct Program : Code {
                 if (!call) call = &none, at = size_t(-1);
                 at_pos = call->pos;
                 surround(p, call->l, call);
-                Call r = resolve(call, p->ctors, c->sup, call->c, nullptr, {}, "super");
+                if (auto i = anon_super.find(m); i != anon_super.end()) {
+                    string as;
+                    for (N* q : call->c) as += "," + find_name(q->s).v->c;
+                    reach(i->second);
+                    *out += i->second->c + "(self" + as + ");\n";
+                } else {                Call r = resolve(call, p->ctors, c->sup, call->c, nullptr, {}, "super");
                 X o;
                 o.c = self(), o.t = c->sup, o.nn = true;
                 *out += emit(r, &o, call->c, true).c + ";\n";
+                }
             } else if (!call) at = size_t(-1);
             if (has_instance_init(c)) {
                 instance_init.insert(c);
@@ -168,6 +247,11 @@ struct Program : Code {
         bodies += "static void II_" + c->c + "(O* self){\n" + declared(fn->decls, code) + code + "}\n";
     }
     void static_chunk(Cls* c, int order, const std::function<void()>& f) {
+        if (tolerant(c, c->simple + " static {}", [&] { static_chunk_(c, order, f); })) return;
+        const string n = "SI_" + c->c + "_" + std::to_string(order);
+        protos += "static void " + n + "();\n", bodies += "static void " + n + "(){throw_new(UOE," + quoted(skips.back()) + ");}\n", inits[c][order] = n;
+    }
+    void static_chunk_(Cls* c, int order, const std::function<void()>& f) {
         Saved s(*this);
         enter(c, true, V);
         string code;
@@ -204,7 +288,7 @@ struct Program : Code {
         for (bool more = true; more;) {
             more = false;
             while (!work.empty()) { Meth* m = work.back(); work.pop_back(); gen_method(m), reached_list.push_back(m), more = true; }
-            while (!instance_work.empty()) { Cls* c = instance_work.back(); instance_work.pop_back(); gen_instance_init(c), more = true; }
+            while (!instance_work.empty()) { Cls* c = instance_work.back(); instance_work.pop_back(); (tolerant(c, c->simple + " {}", [&] { gen_instance_init(c); }) || (protos += "static void II_" + c->c + "(O*);\n", bodies += "static void II_" + c->c + "(O*){throw_new(UOE," + quoted(skips.back()) + ");}\n", true)), more = true; }
             for (; in < init_list.size(); ++in) gen_class_init(init_list[in]), more = true;
             for (; st < static_work.size(); ++st) gen_static_field(static_work[st]), more = true;
             if (enum_values)  // (Class.getEnumConstants may be asked of any enum)
@@ -218,7 +302,8 @@ struct Program : Code {
     static constexpr const char* made_by_runtime[] = {
         "java.lang.NullPointerException", "java.lang.ArrayIndexOutOfBoundsException", "java.lang.ArithmeticException", "java.lang.ClassCastException",
         "java.lang.NegativeArraySizeException", "java.lang.OutOfMemoryError", "java.lang.AbstractMethodError", "java.lang.ArrayStoreException",
-        "java.lang.MatchException", "java.lang.NumberFormatException", "java.lang.IndexOutOfBoundsException", "java.lang.CloneNotSupportedException"};
+        "java.lang.MatchException", "java.lang.NumberFormatException", "java.lang.IndexOutOfBoundsException", "java.lang.CloneNotSupportedException",
+        "java.lang.IllegalMonitorStateException", "java.lang.UnsupportedOperationException", "java.lang.UnsatisfiedLinkError"};
 
     string build(Cls* c) {
         find_main(c);
@@ -239,13 +324,53 @@ struct Program : Code {
             Cls* t = need("java.lang.Throwable");
             reach(t->meths["uncaught"][0]);
             reach(need("java.lang.System")->meths["flush"][0]);
+            reach(need("java.lang.Thread")->meths["finish"][0]), reach(need("java.lang.Thread")->meths["entry"][0]), make(need("java.lang.Thread")), make(need("java.lang.Class"));
+            use(need("java.lang.ref.Reference"));
             test(t->c == "" ? Object_ : mk('L', t));
             reach(main_);
+            mirror();
             want_init(c);
             if (!main_static) { need_ctors(c); make(c); reach(c->ctors[0]), factories.insert(c->ctors[0]); }
         }
         settle();
         return failures.empty() ? output() : string();
+    }
+    // What the project names: classes and methods that only strings mention, and files that are to be in the program.
+    struct Mirror { string cls; vector<string> methods; };
+    vector<Mirror> mirrors;
+    vector<std::pair<string, string>> resources;  // a name and its bytes
+    vector<Meth*> mirrored;
+    void mirror() {
+        for (const Mirror& r : mirrors) {
+            Cls* c = find(r.cls);
+            if (!c) { skips.push_back("reflect " + r.cls + ": not found"); continue; }
+            header(c), need_ctors(c), type_id(mk('L', c));
+            auto add_ = [&](Meth* m) { sig_of(m); if (!m->is(Static) && m->name != "<init>") virt(m); else reach(m); if (m->is(Static)) want_init(c); mirrored.push_back(m); };
+            const bool can = !c->iface && !(c->mods & Abstract);
+            bool ctor = r.methods.empty();
+            for (const string& n : r.methods) { if (n == "<init>") ctor = true; else if (auto i = c->meths.find(n); i != c->meths.end()) for (Meth* m : i->second) add_(m); }
+            if (ctor && can && c->d->kind != ClassDecl::Enum) { make(c), want_init(c); for (Meth* m : c->ctors) if (!r.methods.empty() || m->d->params.empty()) add_(m); }
+            want_init(c);
+        }
+    }
+    string tables_out() {
+        string o = "const FI field_table[]={", w, t = "const MI method_table[]={";
+        for (Cls* c : used_list) if (!c->lambda && !c->iface) for (Fld* f : c->field_list)
+            if (!(f->mods & Static)) o += "{ID_" + c->c + ",\"" + f->name + "\",int(__builtin_offsetof(" + c->cname() + "," + f->c + ")),'" + (ref(field_t(f)) ? 'L' : f->t->k) + "'},";
+        o += "{0,nullptr,0,0}};\n";
+        int k = 0;
+        for (Meth* m : mirrored) {
+            string d, as;
+            for (size_t i = 0; i < m->ps.size(); ++i) {
+                T* p = m->ps[i];
+                d += descriptor(p), as += ",a[" + std::to_string(i) + "]." + (ref(p) ? 'l' : char(p->k | 32));
+            }
+            const char rk = ref(m->ret) ? 'L' : m->ret->k;
+            const string call = (m->is(Static) ? m->c + "(" + (as.empty() ? "" : as.substr(1)) : (m->name == "<init>" ? "" : "V_") + m->c + "(o" + as) + ")";
+            w += "static JV W" + std::to_string(k) + "([[maybe_unused]] O* o,[[maybe_unused]] const JV* a){JV r{};" + ((m->is(Static) || m->name == "<init>") && m->cls->inited ? "ci_" + m->cls->c + "();" : "") + (rk == 'V' ? call : string("r.") + (rk == 'L' ? 'l' : char(rk | 32)) + "=" + call) + ";return r;}\n";
+            t += "{ID_" + m->cls->c + "," + quoted(m->name) + "," + quoted(d) + ",'" + rk + "'," + (m->is(Static) ? "true" : "false") + ",W" + std::to_string(k++) + "},";
+        }
+        return o + w + t + "{0,nullptr,nullptr,0,false,nullptr}};\n";
     }
     void find_main(Cls* c) {
         Saved s(*this);
@@ -312,7 +437,11 @@ struct Program : Code {
         tests_out(o, order, arr_ids, next);
         info_out(o, order, arr_ids, next);
         o += throw_out();
-        o += runtime_after;
+        string after = runtime_after;
+        if (!jni_used) { size_t x = after.find("#JNI#"), y = after.find("#ENDJNI#"); after.erase(x, y - x); }
+        else after.erase(after.find("#JNI#"), 5);
+        after.erase(after.find("#ENDJNI#"), 8);
+        o += after;
         dispatch_out(o, order, arr_ids, next);
         inits_out(o);
         for (Meth* m : factories) {
@@ -326,17 +455,19 @@ struct Program : Code {
             o += "static O* K_" + m->c + "(" + (ps.empty() ? "" : ps.substr(1)) + "){O*t=mk_obj(sizeof(" + c->cname() + "),ID_" + c->c + ");" + in + m->c + "(t" + as + ");return t;}\n";
         }
         o += bodies;
+        o += tables_out();
+        o += "const RI resource_table[]={#RESOURCES#{nullptr,nullptr,0}};\n";
         o += "int main(int argc,char**argv){rt_start(argc,argv);int rc=0;try{" + string(main_->cls->inited ? "ci_" + main_->cls->c + "();" : "");
         string self_ = main_static ? "" : "K_" + main_->cls->ctors[0]->c + "()";
         o += main_->c + "(" + self_ + (main_args ? string(main_static ? "" : ",") + "rt_args(argc,argv)" : "") + ");";
-        o += "}catch(Ex& e){rc=1;try{M_java_lang_Throwable_uncaught(e.o);}catch(Ex&){}}rt_end();return rc;}\n";
+        o += "}catch(Ex& e){rc=1;try{M_java_lang_Throwable_uncaught(e.o);}catch(Ex&){}}M_java_lang_Thread_finish();rt_end();return rc;}\n";
         return o;
     }
     bool is_enum(Cls* c) {
         for (Cls* k = c; k; k = k->sup ? k->sup->c : nullptr) if (k->d && k->d->kind == ClassDecl::Enum) return true;
         return false;
     }
-    bool subtype(T* a, T* b) { return sub(a, b); }
+    bool subtype(T* a, T* b) { return a->k == 'L' && b->k == 'L' ? is_a(a->c, b->c) : sub(a, b); }
     vector<T*> by_id;  // erased types by number
     void number(const vector<Cls*>& order, const std::map<T*, int>& arr_ids, int n) {
         by_id.assign(n, nullptr);
@@ -402,6 +533,9 @@ struct Program : Code {
             } else {
                 Cls* c = t->c;
                 flags = c->iface ? 4 : 0;
+                if (c->mods & Abstract) flags |= 1;
+                if (c->c != "java_lang_ref_SoftReference" && sub(t, mk('L', need("java.lang.ref.Reference")))) flags |= 8;
+                if (c->d && c->d->kind == ClassDecl::Enum) flags |= 16;
                 if (c->sup) super = ids[c->sup->c].first;
                 if (enum_lits.contains(c)) body += "static O* EV_" + c->c + "(int){ci_" + c->c + "();return " + c->meths["values"][0]->c + "();}\n", values = "EV_" + c->c;
                 if (c->made) {
@@ -409,7 +543,7 @@ struct Program : Code {
                     for (Cls* k = c; k; k = k->sup ? k->sup->c : nullptr) {
                         if (k->inner) l += "__builtin_offsetof(" + k->cname() + ",o0),";
                         for (Var* v : k->caps) if (ref(v->t)) l += "__builtin_offsetof(" + k->cname() + ",c_" + v->c + "),";
-                        for (Fld* f : k->field_list) if (!(f->mods & Static) && ref(field_t(f))) l += "__builtin_offsetof(" + k->cname() + "," + f->c + "),";
+                        for (Fld* f : k->field_list) if (!(f->mods & Static) && ref(field_t(f)) && !(f->name == "referent" && k->full == "java.lang.ref.Reference")) l += "__builtin_offsetof(" + k->cname() + "," + f->c + "),";
                     }
                     if (!l.empty()) body += "static const uint16_t RO_" + c->c + "[]={" + l + "0};\n", refs = "RO_" + c->c;
                     w = -1;
@@ -439,12 +573,11 @@ struct Program : Code {
         for (Meth* m : virt_list) {
             vector<std::pair<int, Meth*>> to;
             std::set<Meth*> distinct;
-            T* mt = mk('L', m->cls);
             for (int i = 10; i < n; ++i) {
                 T* t = by_id[i];
                 Meth* r = nullptr;
                 if (t->k == 'A') { if (m->cls == Object_->c) r = m; }
-                else if (t->c->made && sub(t, mt)) r = impl(t->c, m);
+                else if (t->c->made && is_a(t->c, m->cls)) r = impl(t->c, m);
                 if (!r) continue;
                 to.push_back({i, r}), distinct.insert(r);
             }
@@ -476,15 +609,15 @@ struct Program : Code {
         o += "static " + cty(m->ret) + "(*const t[])(O*" + params(m, false) + ")={" + t + "};" + ret + "t[o->id-" + std::to_string(lo) + "](o" + as + ");}\n";
     }
     void inits_out(string& o) {
-        for (Cls* c : init_list) o += "static void cl_" + c->c + "();static bool st_" + c->c + ";\n";
+        for (Cls* c : init_list) o += "static void cl_" + c->c + "();static Init st_" + c->c + ";\n";
         for (Cls* c : init_list) {
             auto i = inits.find(c);
             const bool sup = c->sup && c->sup->c->inited;
             const bool none = (i == inits.end() || i->second.empty());
-            o += "static inline void ci_" + c->c + "(){" + (none && !sup ? "" : "if(!st_" + c->c + ")[[unlikely]]cl_" + c->c + "();") + "}\n";
+            o += "static inline void ci_" + c->c + "(){" + (none && !sup ? "" : "if(!st_" + c->c + ".done)[[unlikely]]cl_" + c->c + "();") + "}\n";
         }
         for (Cls* c : init_list) {
-            o += "[[gnu::noinline,gnu::cold]] static void cl_" + c->c + "(){st_" + c->c + "=true;";
+            o += "[[gnu::noinline,gnu::cold]] static void cl_" + c->c + "(){Initializing in(st_" + c->c + ");if(!in.mine)return;";
             if (c->sup && c->sup->c->inited) o += "ci_" + c->sup->c->c + "();";
             if (auto i = inits.find(c); i != inits.end()) for (auto& [k, n] : i->second) o += n + "();";
             o += "}\n";

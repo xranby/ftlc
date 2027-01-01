@@ -17,6 +17,8 @@ struct X {
     bool nn = false;  // not null for sure
     string pkg;
     vector<X> parts;  // of a string that is being joined
+    string raw;       // the code without the cast that only generics ask for,
+    T* raw_t = nullptr;  // and its type
 };
 struct Jump {
     char kind;  // L(oop), S(witch), B(lock with a label), X: a switch expression, F(inally)
@@ -71,6 +73,8 @@ struct Gen : World {
     }
     std::unordered_map<Meth*, Meth*> why;  // what first reached a method
     vector<Cls*> made_list, used_list, init_list;
+    std::map<Meth*, string> skipped;  // library methods that cannot be compiled, and why: they throw
+    std::set<std::pair<string, string>> blocking;  // native methods during which others may run
     vector<Fld*> static_work;
     std::map<T*, string> tests, arrays;
     std::set<Meth*> factories;
@@ -100,7 +104,7 @@ struct Gen : World {
         c->made = true;
         use(c);
         made_list.push_back(c);
-        for (Meth* m : virt_list) if (sub(mk('L', c), mk('L', m->cls))) if (Meth* r = impl(c, m)) reach(r);
+        for (Meth* m : virt_list) if (is_a(c, m->cls)) if (Meth* r = impl(c, m)) reach(r);
     }
     void virt(Meth* m) {
         if (m->virt || dry) return;
@@ -108,7 +112,7 @@ struct Gen : World {
         use(m->cls);
         sig(m);
         virt_list.push_back(m);
-        for (size_t i = 0; i < made_list.size(); ++i) if (sub(mk('L', made_list[i]), mk('L', m->cls))) if (Meth* r = impl(made_list[i], m)) reach(r);
+        for (size_t i = 0; i < made_list.size(); ++i) if (is_a(made_list[i], m->cls)) if (Meth* r = impl(made_list[i], m)) reach(r);
     }
     string init_class(Cls* c) {  // code that initializes the class, followed by a comma
         for (Cls* k = cls; k; k = k->sup ? k->sup->c : nullptr) { if (k == c) return ""; header(k); }
@@ -352,11 +356,11 @@ struct Gen : World {
             v = boxed(v, p ? p : x.t);
             return v;
         }
-        X r = x;
         T* e = erase(to);
-        if (cast && !sub(erase(x.t), e)) {
+        X r = !x.raw.empty() && (cast || sub(x.raw_t, e)) ? unchecked(x) : x;
+        if (cast && !sub(r.c != x.c ? x.raw_t : erase(x.t), e)) {
             if (to->k == '&') { for (T* q : to->a) r = conv(r, q, true); r.t = to; return r; }
-            r.c = "cast_" + test(e) + "(" + x.c + ")", r.fx |= RH;
+            r.c = "cast_" + test(e) + "(" + r.c + ")", r.fx |= RH, r.raw.clear();
         } else if (!cast && fn && user_src(cls) && !sub(x.t, to) && simple(x.t) && simple(to))
             err("incompatible types: " + show(x.t) + " cannot be converted to " + show(to));
         if (x.t->k != 'N' || cast) r.t = to;
@@ -367,7 +371,14 @@ struct Gen : World {
         if (prim(x.t) || x.t->k == 'V') return x;
         T *d = erase(declared), *a = erase(x.t);
         if (d == a || sub(d, a) || a == Object_ || x.t->k == 'N') return x;
+        x.raw = x.c, x.raw_t = d;
         x.c = "cast_" + test(a) + "(" + x.c + ")";
+        return x;
+    }
+    // Without that cast, where any object will do, or where another follows.
+    static X unchecked(X x) {
+        if (x.raw.empty() || !x.c.starts_with("cast_") || x.c.size() < x.raw.size() + 2 || x.c.compare(x.c.size() - x.raw.size() - 2, string::npos, "(" + x.raw + ")") != 0) return x;
+        x.c = x.raw, x.raw.clear();
         return x;
     }
 
@@ -414,7 +425,8 @@ struct Gen : World {
         for (Cls* c = cls;; c = c->outer) {
             for (; s; s = s->up) if (auto i = s->v.find(n); i != s->v.end()) return {i->second};
             if (!c) return {};
-            if (Fld* f = field(c, n)) return {nullptr, f, c};
+            // (a superclass's private one is not seen)
+            if (Fld* f = field(c, n); f && !(f->mods & Private && top(f->cls) != top(c))) return {nullptr, f, c};
             s = c->scope;
         }
     }
@@ -555,6 +567,17 @@ struct Gen : World {
             default: return false;
         }
     }
+    bool refers(N* r, size_t n) {  // whether X::m can be a function of n parameters
+        if (r->s == "new") return true;
+        T* t = nullptr;
+        try { t = ref_type(r); if (!t) t = r->l->k == K::Name && r->l->s == "super" ? cls->sup : type_x(r->l).t; else n += 1000; } catch (Failure&) { return true; }
+        const bool by_type = n >= 1000;
+        if (by_type) n -= 1000;
+        t = t ? erase(t) : nullptr;
+        if (!t || t->k != 'L') return true;
+        const auto& ms = methods(t->c, r->s);
+        return ms.empty() || std::any_of(ms.begin(), ms.end(), [&](Meth* m) { const size_t k = m->d->params.size(); return m->is(Varargs) || k == n || (by_type && !m->is(Static) && k + 1 == n); });
+    }
     bool fits(T* a, N* n, T* f, int phase) {
         if (n && n->k == K::Cond && functional(n)) return fits(nullptr, n->r, f, phase) && fits(nullptr, n->x, f, phase);
         if (n && (n->k == K::Lambda || n->k == K::MRef)) {
@@ -562,14 +585,24 @@ struct Gen : World {
             T* e = erase(f);
             Meth* m = e->k == 'L' ? function(e->c) : nullptr;
             if (!m) return false;
-            if (n->k == K::MRef) return true;
+            if (n->k == K::MRef) return refers(n, m->d->params.size());
             if (m->d->params.size() != n->c.size()) return false;
             sig(m);
+            if (std::any_of(n->c.begin(), n->c.end(), [](N* p) { return p->ty != nullptr; })) {  // (what is written has to match)
+                const FnT ft = fn_type(f);
+                for (size_t i = 0; i < n->c.size() && i < ft.ps.size(); ++i) {
+                    if (!n->c[i]->ty) continue;
+                    T *w = type(n->c[i]->ty, sc, cls, cls->src), *g = ft.ps[i];
+                    if (prim(w) || prim(g) ? w != g : !has_infer(g) && g->k != 'T' && erase(w) != erase(g)) return false;
+                }
+            }
             if (n->mods & BlockBody) {
                 const bool v = gives_value(n->l);
                 return m->ret->k == 'V' ? !v : v || ends(n->l);
             }
             if (m->ret->k == 'V') return n->l->k == K::Call || n->l->k == K::New || n->l->k == K::Assign || n->l->k == K::Post || (n->l->k == K::Un && (n->l->s == "++" || n->l->s == "--"));
+            if (n->l->k == K::Call && n->c.empty())  // (one that gives nothing is no value)
+                try { T* r = lambda_result(n, {}, nullptr); return !r || r->k != 'V'; } catch (Failure&) {}
             return true;
         }
         if (!a) return true;

@@ -156,12 +156,27 @@ regular expressions, `java.time`, `BigInteger` and the like are compiled from Op
 the line and column of the Java file.
 
 What works: the language, with generics, lambdas, records, sealed types, pattern matching, inner classes, `try` with
-resources, and compact source files; exceptions for null, array bounds, casts and division; a garbage collector. What
-does not: threads (`Thread.start` throws), reflection other than a class's name and kind, serialization, stack traces (an
-exception prints its name, message and causes), class loading, native libraries, `assert` (as with `java` by itself), and
-locales. Endless recursion ends with a crash, not a `StackOverflowError`. Linux on x86-64 and arm64 only.
+resources, and compact source files; exceptions for null, array bounds, casts and division; a garbage collector; threads,
+locks and `java.util.concurrent`; files, processes, time zones; native methods of libraries loaded with `System.load`, by
+the JNI; `java.lang.foreign` for calls of C functions. It is enough for OpenJFX and its applications.
 
-The heap may grow to half of the computer's memory; `JAVA_MAX_HEAP_MB` sets another limit.
+What does not: stack traces (an exception prints its name, message and causes), serialization, class loading, sockets,
+text from right to left, and `assert` (as with `java` by itself). Endless recursion ends with a crash, not a
+`StackOverflowError`. Threads take turns: one runs Java at a time. A method of OpenJDK's library that asks for something
+that is not here throws an `UnsupportedOperationException` that says what, if the program gets there;
+`FTLC_JAVA_SKIPPED=1` lists them while compiling. Linux on x86-64 and arm64 only.
+
+What a program only finds by its name as it runs is not seen by the compiler. `FTLC_JAVA_LIBRARY` names files, separated by
+`:`, that say so, and can have classes that take the place of others, as `plugins/java/library.java` does:
+
+```
+//// reflect app.Plugin <init> start      // Class.forName, getMethod, and what native code asks for
+//// resource app/images                  // files for getResource, from the directories with source
+//// blocking app.Native waitForInput     // a native method during which other threads run
+//// patch java/util/SomeClass            // members that replace those of the class, in the lines after this one
+```
+
+`JAVA_OPTIONS` has Java's `-D` options when the program runs. The heap may grow to half of the computer's memory; `JAVA_MAX_HEAP_MB` sets another limit.
 
 `sh plugins/java/test/run.sh` compiles the test programs beside it and compares what they print with what OpenJDK's JVM
 printed.

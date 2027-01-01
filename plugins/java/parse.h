@@ -242,14 +242,16 @@ struct Lexer {
         bool hex = t[p] == '0' && p + 1 < n && (t[p + 1] | 32) == 'x', bin = t[p] == '0' && p + 1 < n && (t[p + 1] | 32) == 'b';
         bool flt = false;
         if (hex || bin) p += 2;
+        bool exponent = false;
         for (; p < n; ++p) {
             char c = t[p];
+            if (exponent && !isdigit((unsigned char)c) && c != '_') break;
             if (c == '_' || isdigit((unsigned char)c)) continue;
             if (hex && isxdigit((unsigned char)c)) continue;
             if (c == '.' && p + 1 < n && !id_start(t[p + 1]) && t[p + 1] != '.') { flt = true; continue; }
             if (c == '.' && p + 1 < n && (strchr("dDfFeE", t[p + 1]) != nullptr)) { flt = true; continue; }
             if (!hex && !bin && (c | 32) == 'e') { flt = true; if (t[p + 1] == '+' || t[p + 1] == '-') ++p; continue; }
-            if (hex && (c | 32) == 'p') { flt = true; if (t[p + 1] == '+' || t[p + 1] == '-') ++p; continue; }
+            if (hex && (c | 32) == 'p') { flt = exponent = true; if (t[p + 1] == '+' || t[p + 1] == '-') ++p; continue; }
             break;
         }
         string s;

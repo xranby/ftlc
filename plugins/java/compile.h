@@ -2,6 +2,7 @@
 // Java source in, one C++ file out.
 #pragma once
 #include <cmath>
+#include <filesystem>
 #include "program.h"
 #include "runtime.h"
 
@@ -11,16 +12,24 @@ inline const char library_text[] = {
 #embed "library.java"
     , 0};
 
+// Classes of ours, in one file, each after a line with its path: "//// java/lang/Object". "//// patch PATH" has members that
+// take the place of those in the class of that name. And what a program cannot see by itself:
+//   //// reflect CLASS [METHOD|<init>]...   a class, or a package with .*, that is found by its name at run time
+//   //// resource PREFIX                    files for getResource, from the directories with source
+//   //// blocking CLASS METHOD...           native methods that take time: other threads run meanwhile
 struct Library {
     std::unordered_map<string, string> files, patches;
-    Library() {
-        string t = library_text;
-        for (size_t at = t.find("//// "); at != string::npos;) {
-            size_t e = t.find('\n', at), n = t.find("\n//// ", e);
-            string name = t.substr(at + 5, e - at - 5);
-            string text = t.substr(e + 1, (n == string::npos ? t.size() : n + 1) - e - 1);
-            if (name.starts_with("patch ")) patches[name.substr(6)] = text;
-            else files[name] = text;
+    vector<vector<string>> reflect, resource, blocking;
+    explicit Library(const string& t) {
+        for (size_t at = t.starts_with("//// ") ? 0 : t.find("\n//// ") + 1; at != string::npos && at < t.size();) {
+            const size_t e = std::min(t.find('\n', at), t.size()), n = t.find("\n//// ", e - 1);
+            vector<string> w;
+            std::stringstream ss(t.substr(at + 5, e - at - 5));
+            for (string x; ss >> x;) w.push_back(x);
+            string text = e < t.size() ? t.substr(e + 1, n == string::npos ? n : n > e ? n - e : 0) : "";
+            if (w.size() > 1 && w[0] != "patch") (w[0] == "reflect" ? reflect : w[0] == "resource" ? resource : blocking).push_back({w.begin() + 1, w.end()});
+            else if (w.size() > 1) patches[w[1]] += text;
+            else if (!w.empty()) files[w[0]] = text;
             at = n == string::npos ? n : n + 1;
         }
     }
@@ -31,23 +40,37 @@ struct Problem {
     int pos, len, line;
 };
 struct Result {
-    string code;
+    string code;                                // with #RESOURCES# where they go
+    vector<std::pair<string, string>> resources;
+    vector<string> skips;                       // library methods that could not be compiled
     vector<Problem> problems;  // why there is no code
     vector<string> read;  // the files it is made from
     size_t classes = 0, methods = 0;
 };
 
 // extra: directories with more source, OpenJDK's java.base among them, separated by ':'.
-inline Result compile(const string& path, const string& text, const string& extra, bool arm64) {
-    static const Library lib;
+inline Result compile(const string& path, const string& text, const string& extra, const string& libraries, bool arm64) {
+    static const Library own{string(library_text)};
+    vector<Library> libs;
+    vector<string> lib_files;
+    for (size_t i = 0; i < libraries.size();) {
+        const size_t e = std::min(libraries.find(':', i), libraries.size());
+        string t;
+        if (World::read(libraries.substr(i, e - i), t)) libs.emplace_back(t), lib_files.push_back(libraries.substr(i, e - i));
+        i = e + 1;
+    }
+    libs.push_back(own);
     Result r;
     Program* p = new Program;  // (the trees live as long as the compiler)
     Source* s = new Source;
     s->path = path, s->text = text, s->user = s->main = true;
     try {
         auto get = [](const std::unordered_map<string, string>& m, const string& k) { auto i = m.find(k); return i == m.end() ? nullptr : &i->second; };
-        p->embedded = [&](const string& k) { return get(lib.files, k); };
-        p->patch = [&](const string& k) { return get(lib.patches, k); };
+        p->embedded = [&](const string& k) -> const string* { for (const Library& l : libs) if (auto* q = get(l.files, k)) return q; return nullptr; };
+        p->patch = [&](const string& k) -> const string* { for (const Library& l : libs) if (auto* q = get(l.patches, k)) return q; return nullptr; };
+        p->strict = getenv("FTLC_JAVA_STRICT") != nullptr;
+        for (const Library& l : libs)
+            for (const vector<string>& w : l.blocking) for (size_t i = 1; i < w.size(); ++i) p->blocking.insert({w[0], w[i]});
         p->at_src = s;
         // The root of the program's own classes, from its package.
         size_t d = path.rfind('/');
@@ -63,6 +86,35 @@ inline Result compile(const string& path, const string& text, const string& extr
             if (pre.t[q].s == "package")
                 for (size_t k = size_t(q) + 1; pre.t[k].k != Tok::End && pre.t[k].s != ";"; ++k)
                     if (pre.t[k].s != ".") { string& root = p->roots[0]; size_t c = root.rfind('/'); root = c == string::npos ? "." : root.substr(0, c); }
+        }
+        namespace fs = std::filesystem;
+        for (const Library& l : libs) {
+            for (const vector<string>& w : l.reflect) {
+                const vector<string> ms(w.begin() + 1, w.end());
+                if (!w[0].ends_with("*")) { p->mirrors.push_back({w[0], ms}); continue; }
+                const string head = w[0].substr(0, w[0].size() - 1), pkg = head.substr(0, head.rfind('.')), start = head.substr(head.rfind('.') + 1);
+                string dir = pkg;
+                std::replace(dir.begin(), dir.end(), '.', '/');
+                std::set<string> names;
+                for (const string& root : p->roots) {
+                    std::error_code ec;
+                    for (const auto& f : fs::directory_iterator(root + "/" + dir, ec))
+                        if (string n = f.path().filename().string(); n.ends_with(".java") && n.starts_with(start)) names.insert(n.substr(0, n.size() - 5));
+                }
+                for (const string& n : names) p->mirrors.push_back({pkg + "." + n, ms});
+            }
+            for (const vector<string>& w : l.resource)
+                for (const string& root : p->roots) {
+                    std::error_code ec;
+                    auto one = [&](const fs::path& f) {
+                        string n = f.string().substr(root.size() + 1), bytes;
+                        if (n.ends_with(".java") || std::any_of(p->resources.begin(), p->resources.end(), [&](auto& q) { return q.first == n; })) return;
+                        if (World::read(f.string(), bytes)) p->resources.push_back({n, bytes}), r.read.push_back(f.string());
+                    };
+                    const string at = root + "/" + w[0];
+                    if (fs::is_regular_file(at, ec)) one(at);
+                    else if (fs::is_directory(at, ec)) for (const auto& f : fs::recursive_directory_iterator(at, ec)) if (f.is_regular_file(ec)) one(f.path());
+                }
         }
         p->start();
         Cls* c = p->load(s);
@@ -82,8 +134,10 @@ inline Result compile(const string& path, const string& text, const string& extr
             r.code.replace(x, y - x, keep ? in : "");
         };
         if (!p->failures.empty()) throw p->failures[0];
-        swap("#AR64#", "#X64#", arm64), swap("#X64#", "#END#", !arm64);
-        r.code.erase(r.code.find("#END#"), 5);
+        while (r.code.find("#AR64#") != string::npos) {
+            swap("#AR64#", "#X64#", arm64), swap("#X64#", "#END#", !arm64);
+            r.code.erase(r.code.find("#END#"), 5);
+        }
     } catch (const Failure& f) {
         string t = f.text;
         if (f.src && !f.src->user && p->at_meth && t.find("(called by") == string::npos)
@@ -99,6 +153,8 @@ inline Result compile(const string& path, const string& text, const string& extr
         }
         if (std::none_of(r.problems.begin(), r.problems.end(), [&](const Problem& o) { return o.pos == q.pos && o.file == q.file; })) r.problems.push_back(q);
     }
+    r.resources = std::move(p->resources), r.skips = p->skips;
+    r.read.insert(r.read.end(), lib_files.begin(), lib_files.end());
     for (Source* q : p->sources) if (q->path[0] == '/' || q->user) r.read.push_back(q->path);
     return r;
 }

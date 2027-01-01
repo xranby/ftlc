@@ -87,6 +87,7 @@ struct Cls {
     Meth* fi = nullptr;
     bool fi_done = false;
     std::unordered_map<Meth*, Meth*> impl;
+    std::unordered_set<Cls*> above;  // it and all its supertypes
     string lambda_fn;
     string cname() const { return "C_" + c; }
 };
@@ -520,6 +521,11 @@ struct World {
         }
         return v;
     }
+    // In a library's declarations a class that is not here is an Object: what uses it may never be reached.
+    T* soft(N* n, Scope* sc, Cls* c, const Source* src) {
+        if (src->user) return type(n, sc, c, src);
+        try { return type(n, sc, c, src); } catch (const Failure&) { T* t = Object_; for (; n->k == K::TArr; n = n->l) t = arr(t); return t; }
+    }
     void header(Cls* c) {
         if (c->header) return;
         c->header = 1;
@@ -529,17 +535,17 @@ struct World {
         c->tp = type_vars(c->d->tparams, sc);
         // (in a header the class's own members are not in scope, but the enclosing classes' are)
         for (size_t i = 0; i < c->tp.size(); ++i)
-            for (N* b : c->d->tparams[i]->c) c->tp[i]->bounds.push_back(type(b, sc, c->outer, c->src));
+            for (N* b : c->d->tparams[i]->c) c->tp[i]->bounds.push_back(soft(b, sc, c->outer, c->src));
         sc->cls[c->simple] = c;
         if (c->anon_super) {
             if (c->anon_super->c->iface) c->sup = Object_, c->ifs.push_back(c->anon_super);
             else c->sup = c->anon_super;
         } else {
-            if (c->d->ext) c->sup = type(c->d->ext, sc, c->outer, c->src);
+            if (c->d->ext) c->sup = soft(c->d->ext, sc, c->outer, c->src);
             else if (c->d->kind == ClassDecl::Enum) c->sup = mk('L', need("java.lang.Enum"), {mk('L', c)});
             else if (c->d->kind == ClassDecl::Record) c->sup = cls_t("java.lang.Record");
             else if (c->full != "java.lang.Object" && !c->iface) c->sup = Object_;
-            for (N* i : c->d->impls) c->ifs.push_back(type(i, sc, c->outer, c->src));
+            for (N* i : c->d->impls) if (T* t = soft(i, sc, c->outer, c->src); t != Object_) c->ifs.push_back(t);
         }
         if (c->sup && c->sup->k != 'L') fail(c->src, c->d->pos, "the superclass is not a class");
         c->header = 2;
@@ -553,12 +559,12 @@ struct World {
         Scope* sc = new Scope;
         m->tp = type_vars(m->d->tparams, sc);
         for (size_t i = 0; i < m->tp.size(); ++i)
-            for (N* b : m->d->tparams[i]->c) m->tp[i]->bounds.push_back(type(b, sc, m->cls, m->cls->src));
-        for (N* q : m->d->params) m->ps.push_back(type(q->ty, sc, m->cls, m->cls->src));
-        m->ret = m->d->ret ? type(m->d->ret, sc, m->cls, m->cls->src) : V;
+            for (N* b : m->d->tparams[i]->c) m->tp[i]->bounds.push_back(soft(b, sc, m->cls, m->cls->src));
+        for (N* q : m->d->params) m->ps.push_back(soft(q->ty, sc, m->cls, m->cls->src));
+        m->ret = m->d->ret ? soft(m->d->ret, sc, m->cls, m->cls->src) : V;
     }
     T* field_t(Fld* f) {
-        if (!f->t) header(f->cls), f->t = type(f->d->ty, nullptr, f->cls, f->cls->src);
+        if (!f->t) header(f->cls), f->t = soft(f->d->ty, nullptr, f->cls, f->cls->src);
         return f->t;
     }
 
@@ -601,6 +607,15 @@ struct World {
         }
         return as_super(a, b->c) != nullptr;
     }
+    const std::unordered_set<Cls*>& above(Cls* c) {
+        if (!c->above.empty()) return c->above;
+        header(c);
+        std::unordered_set<Cls*> all_ = {c, Object_->c};
+        if (c->sup) all_.insert(above(c->sup->c).begin(), above(c->sup->c).end());
+        for (T* i : c->ifs) all_.insert(above(i->c).begin(), above(i->c).end());
+        return c->above = std::move(all_);
+    }
+    bool is_a(Cls* a, Cls* b) { return a == b || b == Object_->c || above(a).contains(b); }
     bool widens(const T* a, const T* b) {  // primitive a to primitive b
         if (a == b) return true;
         static const string order = "BSIJFD";
@@ -692,6 +707,8 @@ struct World {
         }
         return i->second;
     }
+    // Whether x, of a subclass, can override m: one without a modifier is only known in its package.
+    static bool overrides(Meth* x, Meth* m) { return x == m || m->cls->iface || m->mods & (Public | Protected) || (m->cls->src && x->cls->src && m->cls->src->pkg == x->cls->src->pkg); }
     // The method an object of class c runs when m is called.
     Meth* implementation(Cls* c, Meth* m) {
         if (auto i = c->impl.find(m); i != c->impl.end()) return i->second;
@@ -702,7 +719,7 @@ struct World {
             if (k->iface) continue;
             if (auto i = k->meths.find(m->name); i != k->meths.end())
                 for (Meth* x : i->second)
-                    if (x == m || (!x->is(Static) && !x->is(Private) && x->d->params.size() == m->d->params.size() && same_params(x, m, c)))
+                    if (x == m || (!x->is(Static) && !x->is(Private) && x->d->params.size() == m->d->params.size() && overrides(x, m) && same_params(x, m, c)))
                         if (!x->is(Abstract)) return c->impl[m] = x;
         }
         // The default method of the most special interface.
@@ -741,7 +758,7 @@ struct World {
                     bool dup = false;
                     for (Meth* f : found) dup |= f->name == n && f->d->params.size() == m->d->params.size() && same_params(f, m, c);
                     const vector<Meth*>& all_named = methods(c, n);
-                    bool live = std::any_of(all_named.begin(), all_named.end(), [&](Meth* x) { return x == m || (x->is(Abstract) && x->d->params.size() == m->d->params.size()); });
+                    bool live = std::any_of(all_named.begin(), all_named.end(), [&](Meth* x) { return x == m || (x->is(Abstract) && x->d->params.size() == m->d->params.size() && same_params(x, m, c)); });
                     if (!dup && live) found.push_back(m);
                 }
             for (T* i : k->ifs) walk(i->c);
