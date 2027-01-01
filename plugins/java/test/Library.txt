@@ -1,0 +1,42 @@
+232
+(a0r(b1mc2)) L05L05L05NN
+abcde [11, 14, 0, 0]1
+2 7 f30123
+open a
+open b
+body
+close b
+close a
+body suppressed close-b
+fin
+a0bintc2d1strobjlonglonglongobj
+derived>basebndnsbsd
+ADD+13ADDclass Library$Op$1class Library$Op
+MUL*42MULclass Library$Op$2class Library$Op
+10.0
+0 1 1 2 3 5 8 13 21 34 
+bob|com|5 ann|org|21 a#b#c[a, b, c]3true
+25
+f30123567
+{3, 70} 2
+231
+[0, 1, 2] 2
+[q, Z, w]
+9 {0=v0, 3=v3, 6=v6} 18 15=v15
+{ADD=1, MUL=2} [ADD, MUL][MUL]
+UOE null
+java.lang.IllegalArgumentException: two
+CME
+java.lang.ArrayStoreException: java.lang.Integer
+For input string: "12x"
+CCE2
+java.lang.NegativeArraySizeException: -1
+1099511627781 2 -64 10000000005 1111 -9223372036854775808 2 -2 3 11 A122 732551000
+0.33333334 0.6666666666666666 0.0 NaN 0.30000000000000004 1.0E21 1.23456789E8 4.9E-324 3.4028235E38 0.1 100.0 1.0E7 0.001 3250.0 2.001 3 1.23e+04 1.5 true q -0042 +5 10 FF          r|l         |
+int1 long Double Float chr str1 bool null arr1 op 
+line1/5 line2/5 åäö €/5 
+31-x
+2yesnull
+Exception in thread "main" java.lang.IllegalStateException: end
+Caused by: java.io.IOException: cause
+rc=1

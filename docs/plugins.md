@@ -9,8 +9,8 @@ the build, and what is left goes through the same optimizer as the rest of your 
 (``re`[a-z]+` ``), load a file as typed constants (`__load("config.toml")`), import a file as code
 (`__import("schema.sql")`) or act on an attribute (`[[soa::layout]]`).
 
-The `ftlc` you install has no plugins. The six directories under `plugins/` provide eight plugins
-(json, csv, toml, sql, re, si, soa and layout). Plugins are experimental: how they are written may change between releases.
+The `ftlc` you install has no plugins. The seven directories under `plugins/` provide nine plugins
+(json, csv, toml, sql, re, si, soa, layout and java). Plugins are experimental: how they are written may change between releases.
 
 ## Build a compiler with plugins
 
@@ -25,8 +25,8 @@ is used like `ftlc`, and is as fast. The first run builds it twice: the first bu
 runtime code that the second one carries, as in [build from source](build.md). Set `FTLC` to build with an
 `ftlc` that is not on the `PATH`.
 
-`plugins/ftlc_plugins.inc` lists the plugins to build in. The script writes it with all eight (json, csv,
-toml, sql, re, si, soa, layout) when it is missing: leave some out, or add your own, and run the script again.
+`plugins/ftlc_plugins.inc` lists the plugins to build in. The script writes it with all nine (json, csv,
+toml, sql, re, si, soa, layout, java) when it is missing: leave some out, or add your own, and run the script again.
 
 ## data: JSON, CSV and TOML
 
@@ -139,6 +139,33 @@ hatched. Like every file a plugin writes, it goes in `<output>.out/` (`example.o
 `-o example`), or in the directory `--plugin-out` names. Run the example:
 `./ftlc-plugins plugins/layout/example.cpp -o example && ./example`
 
+## java: Java programs, compiled ahead of time
+
+`ftlc-plugins Main.java -o main` makes a program of a Java one: a static executable that needs no JVM, and no `javac` to
+build. `__import("Main.java");` in a C++ file does the same. The plugin reads Java 25 source, finds what `main` reaches,
+and writes that, and only that, as C++; FTLC compiles and optimizes the whole of it. "Hello" is an executable of 53 KB.
+
+```sh
+export FTLC_JAVA_PATH=~/jdk/src/java.base/share/classes   # OpenJDK's source, for java.util and the rest
+./ftlc-plugins -O3 plugins/java/example.java -o example && ./example
+```
+
+`FTLC_JAVA_PATH` has directories with Java source, separated by `:`. The program's own other classes are found from its
+package. `java.lang` and what else OpenJDK does inside its JVM is in `plugins/java/library.java`; collections, streams,
+regular expressions, `java.time`, `BigInteger` and the like are compiled from OpenJDK's own source. Errors are FTLC's, at
+the line and column of the Java file.
+
+What works: the language, with generics, lambdas, records, sealed types, pattern matching, inner classes, `try` with
+resources, and compact source files; exceptions for null, array bounds, casts and division; a garbage collector. What
+does not: threads (`Thread.start` throws), reflection other than a class's name and kind, serialization, stack traces (an
+exception prints its name, message and causes), class loading, native libraries, `assert` (as with `java` by itself), and
+locales. Endless recursion ends with a crash, not a `StackOverflowError`. Linux on x86-64 and arm64 only.
+
+The heap may grow to half of the computer's memory; `JAVA_MAX_HEAP_MB` sets another limit.
+
+`sh plugins/java/test/run.sh` compiles the test programs beside it and compares what they print with what OpenJDK's JVM
+printed.
+
 ## Write a plugin
 
 A plugin is one C++ file that includes `plugin/plugin.h` and registers with `FTLC_PLUGIN`. This one turns
@@ -161,7 +188,8 @@ Save it as `plugins/upper.cpp`, add `#include "upper.cpp"` to `plugins/ftlc_plug
 A literal's function gets the text between the backticks and writes C++: `out.code(text, at)` adds code,
 `out.string(value, at)` a string literal, `out.error(at, "message")` an error. `at` is a byte offset in the
 input, so the error shows at that place in the user's file. Instead of `.literals`, `.providers = {".sql"}`
-with `.provide` (a `FileIn` with the file's `bytes`, the same `Out`) declares things for `__import`, and
+with `.provide` (a `FileIn` with the file's `bytes`, the same `Out`) declares things for `__import` (files it
+reads besides go in `out.reads`; an input file with such a name is a program that imports it), and
 `.loaders = {".json"}` with `.load` (from `plugin/load.h`) reads a format for `__load`, filling a `Doc`: a
 tree of values that the compiler fits to the variable's type.
 

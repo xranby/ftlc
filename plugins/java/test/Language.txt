@@ -1,0 +1,46 @@
+6765 21474836471 -2147483648 -3 -1 15 -4 2 8589934592
+-56 B 2147483647 0 a1 b 0.1 1.0E10 1.0E-5 100.0 1.0E10
+2 234
+[4, 3, 1]
+[4, 13, 2]
+Circle[r=1.0] 3.141592653589793
+Square[s=2.0] 4.0
+Rect[w=3.0, h=3.0] 9.0
+Rect[w=2.0, h=5.0] 10.0
+r g RED red 0 2
+g GREEN grass 1 1
+other BLUE blue 2 0
+finally 0
+1
+finally 1
+java.lang.IllegalStateException: one
+caught / by zero
+finally 2
+-1
+finally 3
+10
+Hi Hi Bo
+3
+[apple, fig, pear] pear
+[fig, pear, apple]
+{and=2, bird=1, cat=1, dog=1, the=3}
+,4,2,0,2,1,0,0,0,0
+7
+[x]
+big 43
+no string
+three!
+CCE
+Index 3 out of bounds for length 3
+NPE
+1999998
+ 3.14|ab    |000042|ff|1,234,567|1.234568e+04
+[[0, 0, 0, 0], [0, 0, 7, 0], [0, 0, 0, 0]]
+run fig
+Hello
+  "block" end
+hash 99162322 true 30817 1074037727
+y
+-25536
+true false true
+rc=0

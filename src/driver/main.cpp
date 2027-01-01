@@ -2468,13 +2468,19 @@ String take_forced_includes(String& predefs);
 #include "cuda/driver/unit.cpp"
 #endif
 #endif
+// An input in a language that a plugin provides is a program that imports it.
+String source_text(const char* path, const String& head = {}) {
+    if (!Ftl::Plugin::find_provider(path)) return head.empty() ? read_source(path) : read_source(path, head);
+    const StringView p(path);
+    return head + "__import(\"" + String(p.substr(p.rfind('/') + 1)) + "\");\n";
+}
 Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
     Unit u;
     StringView in(path);
     u.no_warnings = Ftl::diag_no_warnings();
     u.path = canonical_path(path);
     u.shown = std::strcmp(path, "-") == 0 ? "<stdin>" : path;
-    u.src = read_source(path);
+    u.src = source_text(path);
     u.predefs = opt.predefs;
     if (dirs) u.include_dirs = *dirs;
     else
@@ -3277,6 +3283,7 @@ struct ProviderPass {
         o.plugin = pl;
         Ftl::Plugin::FileIn in{.path = found, .bytes = bytes, .diags = &o, .plugin = pl};
         pl->provide(in, o);
+        for (const String& r : o.reads) deps->push_back(r);
         if (Ftl::lex_options.plugin_trace) {
             String tr;
             for (const Out::Piece& pc : o.pieces) {
@@ -3667,7 +3674,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         const u64 head_isa = opt.isa;
         if constexpr (Ftl::target_is_x64) isa_lines = isa_predefs(head_isa), head.insert(0, isa_lines);
         if (units) src.reserve(head.size() + (*units)[0].src.size() + 16384), src += head, src += (*units)[0].src;
-        else src = read_source(opt.input, head);
+        else src = source_text(opt.input, head);
         StringView body = StringView(src).substr(head.size());
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = body, hygiene = true;
