@@ -271,7 +271,7 @@ void write_module(const char* path, Image& img, Module& m) {
     }
     put_section(out, 6, sec);
     sec.clear();
-    put_uleb(sec, 2 + m.host_exports.size());
+    put_uleb(sec, 2 + m.host_exports.size() + export_stack_pointer);
     put_name(sec, m.reactor ? reactor_export : entry_export);
     sec.push_back(0x00);
     put_uleb(sec, imports.size());
@@ -283,6 +283,11 @@ void write_module(const char* path, Image& img, Module& m) {
     put_name(sec, memory_export);
     sec.push_back(0x02);
     put_uleb(sec, 0);
+    if (export_stack_pointer) {  // for a host that runs several stacks
+        put_name(sec, "__stack_pointer");
+        sec.push_back(0x03);
+        put_uleb(sec, global_stack_pointer);
+    }
     put_section(out, 7, sec);
     sec.clear();
     if (table_size) {

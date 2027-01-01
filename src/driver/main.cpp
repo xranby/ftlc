@@ -327,7 +327,8 @@ static void wasm_link_options(Options& o, const String& a, Vec<String>& warnings
     Vec<String> w;
     for (usize at = 4, e; at < a.size(); at = e + 1) e = min(a.find(',', at), a.size()), w.push_back(a.substr(at, e - at));
     for (usize k = 0; k < w.size(); ++k)
-        if (w[k].starts_with("--export=")) o.exports.push_back(w[k].substr(9));
+        if (w[k] == "--export=__stack_pointer" && Ftl::arch_info.arch != Ftl::Arch::X64 && Ftl::arch_info.arch != Ftl::Arch::A64) Ftl::export_stack_pointer = true;
+        else if (w[k].starts_with("--export=")) o.exports.push_back(w[k].substr(9));
         else if (w[k].starts_with("--max-memory=")) {
             char* end = nullptr;
             o.max_memory = std::strtoull(w[k].c_str() + 13, &end, 10);
@@ -579,7 +580,7 @@ String target_topic() {
         String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
                "\t_initialize, then the exports\n"
                "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
-               "-Wl,--export=<name>\texport the function <name> from the module\n") +
+               "-Wl,--export=<name>\texport the function <name> from the module, or the global __stack_pointer\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
     if (Ftl::target_has_glibc_bridge)
