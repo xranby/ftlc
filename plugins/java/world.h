@@ -3,8 +3,9 @@
 #pragma once
 #include <algorithm>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
-#include "parse.h"
+#include "modules.h"
 
 namespace JavaAot {
 
@@ -226,9 +227,14 @@ struct World {
         }
         c->c = mangle(c->full);
         if (d->kind == ClassDecl::Enum || d->kind == ClassDecl::Record || c->iface) c->mods |= Static;
-        c->inner = outer && !(c->mods & Static);
+        c->inner = outer && !(c->mods & Static) && !d->bin;  // (a class file says it with a field and a parameter)
+        if (d->bin) {
+            c->binary = d->bin->name;
+            std::replace(c->binary.begin(), c->binary.end(), '/', '.');
+            if (!outer && d->name.find('$') != string::npos) c->c += "_b";
+        }
         if (!sc) all[c->full] = c;
-        if (d->kind == ClassDecl::Enum) {
+        if (d->kind == ClassDecl::Enum && !d->bin) {
             const size_t had = d->members.size();
             string v;
             for (const string& k : d->consts) v += (v.empty() ? "" : ",") + k;
@@ -240,7 +246,7 @@ struct World {
             // ($VALUES is set right after the constants: static initializers may ask for it)
             std::rotate(d->members.begin() + long(d->consts.size()), d->members.begin() + long(had), d->members.begin() + long(had) + 1);
         }
-        if (d->kind == ClassDecl::Record) record_members(d);
+        if (d->kind == ClassDecl::Record) { if (d->bin) record_rest(d); else record_members(d); }
         std::map<string, int> locals;
         for (Member& m : d->members) {
             if (m.f) number_locals(m.f->init, locals);
@@ -334,6 +340,26 @@ struct World {
             }
             d->members.push_back({Member::Ctor, nullptr, m, nullptr, nullptr, m->mods});
         }
+        record_text(d, eq, hash, str);
+    }
+    // javac leaves a record's equals, hashCode and toString to the JVM
+    static void record_rest(ClassDecl* d) {
+        bool eq = true, hash = true, str = true;
+        std::erase_if(d->members, [&](const Member& m) {
+            if (m.kind != Member::Method || !m.m->code) return false;
+            const BinCode& c = *m.m->code;
+            for (size_t i = 0; i < c.len && i < 4; ++i)  // (it puts its arguments on the stack, and then asks)
+                if (c.f->u(c.at + i, 1) == 0xba) {
+                    const size_t k = c.f->u(c.f->cp[c.f->u(c.at + i + 1, 2)], 2);
+                    if (k >= c.f->boots.size() || c.f->boots[k].m.cls != "java/lang/runtime/ObjectMethods") return false;
+                    (m.m->name == "equals" ? eq : m.m->name == "hashCode" ? hash : str) = false;
+                    return true;
+                }
+            return false;
+        });
+        record_text(d, eq, hash, str);
+    }
+    static void record_text(ClassDecl* d, bool eq, bool hash, bool str) {
         auto prim_kind = [](N* ty) { return ty->k == K::TPrim ? ty->s : string(); };
         auto boxed = [](const string& p) {
             return p == "int" ? string("Integer") : p == "char" ? string("Character") : string(1, char(p[0] - 32)) + p.substr(1);
@@ -353,6 +379,181 @@ struct World {
         if (!hash) text += h + " return $h; }";
         if (!str) text += s + " + \"]\"; }";
         Parser::add_members(d, text);
+    }
+    // ---- modules
+    std::map<string, Module*> modules;         // by name
+    std::map<string, Module*> module_at;       // by root
+    Module* main_module = nullptr;             // the program is one: then who may use what is checked
+    std::map<string, vector<string>> services;  // who provides them, by modules or by META-INF/services
+    static constexpr const char* base_packages[] = {"java.io", "java.lang", "java.lang.annotation", "java.lang.foreign", "java.lang.invoke", "java.lang.ref", "java.lang.reflect", "java.math", "java.net", "java.nio", "java.nio.channels",
+        "java.nio.charset", "java.nio.file", "java.nio.file.attribute", "java.security", "java.text", "java.time", "java.time.chrono", "java.time.format", "java.time.temporal", "java.time.zone", "java.util", "java.util.concurrent",
+        "java.util.concurrent.atomic", "java.util.concurrent.locks", "java.util.function", "java.util.jar", "java.util.random", "java.util.regex", "java.util.stream", "java.util.zip"};
+    static bool of_jdk(const string& n) { return n.starts_with("java.") || n.starts_with("jdk."); }
+    void find_modules() {
+        // A directory of modules, as a module path has them, is as many roots
+        vector<string> all_;
+        for (const string& r : roots) {
+            vector<string> in;
+            std::error_code ec;
+            string t;
+            if (!r.empty() && !Archive::is(r) && !read(r + "/module-info.java", t) && !read(r + "/module-info.class", t))
+                for (const auto& e : std::filesystem::directory_iterator(r, ec)) {
+                    const string q = e.path().string();
+                    if (e.is_directory(ec) && (std::filesystem::exists(q + "/module-info.java", ec) || std::filesystem::exists(q + "/module-info.class", ec))) in.push_back(q);
+                }
+            std::sort(in.begin(), in.end());
+            all_.push_back(r);
+            for (const string& q : in) if (std::find(roots.begin(), roots.end(), q) == roots.end()) all_.push_back(q);
+        }
+        roots = all_;
+        for (const string& r : roots) {
+            if (module_at.contains(r)) continue;
+            Source* s = new Source;
+            Module* m = new Module;
+            string t;
+            bool is = false;
+            s->path = Archive::is(r) ? r + ":module-info" : r + "/module-info.java", s->user = true;
+            if (fetch(r, "module-info.java", s->text)) is = Module::from_source(s, *m);
+            else if (fetch(r, "module-info.class", t)) is = Module::from_class(t, s, *m);
+            if (is && (m->name == "java.base" || modules.contains(m->name))) is = m->name == "java.base" && !modules.contains(m->name);
+            if (is) m->root = r, modules[m->name] = m, module_at[r] = m;
+            vector<std::pair<string, string>> listed;
+            if (Archive::is(r)) { for (auto& [n, e] : archives[r]->entries) if (n.starts_with("META-INF/services/") && fetch(r, n, t)) listed.push_back({n.substr(18), t}); }
+            else {
+                std::error_code ec;
+                for (const auto& e : std::filesystem::directory_iterator(r + "/META-INF/services", ec)) if (read(e.path().string(), t)) listed.push_back({e.path().filename().string(), t});
+            }
+            if (is) continue;  // (a module says it in its own way)
+            std::sort(listed.begin(), listed.end());
+            for (auto& [n, text] : listed) {
+                std::stringstream ss(text);
+                for (string l; std::getline(ss, l);) {
+                    l = l.substr(0, l.find('#'));
+                    std::erase_if(l, [](char c) { return isspace((unsigned char)c); });
+                    if (!l.empty()) add_service(n, l);
+                }
+            }
+        }
+    }
+    void add_service(const string& n, const string& by) { auto& v = services[n]; if (std::find(v.begin(), v.end(), by) == v.end()) v.push_back(by); }
+    // The module of the program's own classes, and all that it asks for
+    void resolve_modules(Module* m, const string& by) {
+        if (m->resolved) return;
+        m->resolved = true;
+        for (const Module::Needs& n : m->needs) {
+            if (auto i = modules.find(n.name); i != modules.end()) resolve_modules(i->second, m->name);
+            else if (!of_jdk(n.name) && !n.optional) {
+                Source* s = new Source;
+                s->path = m->root + "/module-info", s->user = true;
+                fail(s, 0, "module not found: " + n.name + ", which " + m->name + " requires" + (by.empty() ? "" : " (for " + by + ")"));
+            }
+        }
+    }
+    // Modules that provide what the others use are found, too. Without a module the program has all of them.
+    void bind_services() {
+        if (main_module)
+            for (bool more = true; more;) {
+                more = false;
+                std::set<string> used;
+                for (auto& [n, m] : modules) if (m->resolved) used.insert(m->uses.begin(), m->uses.end());
+                for (auto& [n, m] : modules) if (!m->resolved && !of_jdk(n)) for (auto& [s, by] : m->provides) if (used.contains(s)) { resolve_modules(m, ""), more = true; break; }
+            }
+        for (auto& [n, m] : modules) if (!main_module || m->resolved) for (auto& [s, by] : m->provides) for (const string& b : by) add_service(s, b);
+    }
+    bool reads(const Module* m, const Module* to, int depth = 0) {
+        for (const Module::Needs& n : m->needs) {
+            if (n.name == to->name && (depth == 0 || n.transitive)) return true;
+            if (depth && !n.transitive) continue;
+            if (auto i = modules.find(n.name); i != modules.end() && depth < 20 && reads(i->second, to, depth + 1)) return true;
+        }
+        return false;
+    }
+    void may_use(const Source* from, Cls* c, int pos) {  // from source: what class files use has been checked when they were made
+        if (!main_module || !from->mod || !c->src || !c->src->mod || from->mod == c->src->mod || !from->user || of_jdk(c->src->mod->name)) return;
+        const Module *a = from->mod, *b = c->src->mod;
+        if (!reads(a, b)) fail(from, pos, "the module " + a->name + " does not read " + b->name + ", which has " + c->full + ": module-info would say 'requires " + b->name + ";'");
+        if (!b->exported(c->src->pkg, a->name)) fail(from, pos, "the package " + c->src->pkg + " is not visible: the module " + b->name + " does not export it" + (a->name.empty() ? "" : " to " + a->name));
+    }
+    vector<string> module_packages(const string& name, int depth = 0) {  // for 'import module'
+        if (name == "java.base" || name == "java.se") return {std::begin(base_packages), std::end(base_packages)};
+        vector<string> v;
+        auto i = modules.find(name);
+        if (i == modules.end()) return v;
+        for (const Module::Gives& g : i->second->exports) if (g.to.empty()) v.push_back(g.package);
+        for (const Module::Needs& n : i->second->needs) if (n.transitive && depth < 20) { const vector<string> q = module_packages(n.name, depth + 1); v.insert(v.end(), q.begin(), q.end()); }
+        return v;
+    }
+
+    // ---- class files
+    std::unordered_map<string, std::unique_ptr<Archive>> archives;  // by their path, which is a root
+    std::unordered_map<string, Cls*> bins;  // a/b/C$D
+    bool fetch(const string& root, const string& file, string& out) {
+        if (!Archive::is(root)) return read(root + "/" + file, out);
+        auto& a = archives[root];
+        if (!a) a = std::make_unique<Archive>(), a->open(root);
+        return a->read(file, out);
+    }
+    bool class_file(const string& file, string& out, string* where = nullptr, Module** mod = nullptr) {
+        for (const string& r : roots) if (fetch(r, file, out)) { if (mod) if (auto m = module_at.find(r); m != module_at.end()) *mod = m->second; if (where) *where = Archive::is(r) ? r : r + "/" + file; return true; }
+        return false;
+    }
+    void register_bin(Cls* c) {
+        if (c->d->bin) bins[c->d->bin->name] = c;
+        for (auto& [n, t] : c->types) register_bin(t);
+    }
+    Cls* load_bin(const string& in) {
+        if (auto i = bins.find(in); i != bins.end()) return i->second;
+        bins[in] = nullptr;
+        string bytes, outer, pkg;
+        // (a part of a class that is read as source is there as well)
+        if (const size_t slash = in.rfind('/'), at = in.find('$', slash == string::npos ? 1 : slash + 2); at != string::npos) {
+            string top = in.substr(0, at);
+            if (embedded(top)) return nullptr;
+            std::replace(top.begin(), top.end(), '/', '.');
+            if (auto i = all.find(top); i != all.end() && i->second->d && !i->second->d->bin) return nullptr;
+        } else if (embedded(in)) return nullptr;
+        Source* s = new Source;
+        if (!class_file(in + ".class", bytes, &s->path, &s->mod)) { delete s; return nullptr; }
+        if (const size_t d = in.rfind('/'); d != string::npos) pkg = in.substr(0, d), std::replace(pkg.begin(), pkg.end(), '/', '.');
+        s->pkg = pkg;
+        const std::function<bool(const string&, string&)> get = [&](const string& f, string& o) { return class_file(f, o); };
+        ClassReader rd(get);
+        ClassDecl* d = rd.read(bytes, s, outer);
+        if (!d) { if (outer != in) load_bin(outer); return bins[in]; }
+        sources.push_back(s);
+        if (const string* q = patch(in)) apply_patch(d, *q);
+        Cls* c = add(d, nullptr, pkg);
+        register_bin(c);
+        return c;
+    }
+    static Cls* nested(Cls* o, const string& names) {  // B$C in A
+        for (size_t b = 0;;) {
+            const size_t e = names.find('$', b);
+            auto k = o->types.find(names.substr(b, e == string::npos ? e : e - b));
+            if (k == o->types.end()) return nullptr;
+            if (e == string::npos) return k->second;
+            o = k->second, b = e + 1;
+        }
+    }
+    // By the name that class files have for it
+    std::unordered_map<string, Cls*> by_binary;
+    Cls* binary(const string& in) {
+        auto [i, fresh] = by_binary.try_emplace(in);
+        if (!fresh) return i->second;
+        string dots = in;
+        std::replace(dots.begin(), dots.end(), '/', '.');
+        const size_t slash = in.rfind('/'), at = in.find('$', slash == string::npos ? 1 : slash + 2);
+        Cls* c = nullptr;
+        if (at == string::npos) c = find(dots);
+        else {
+            Cls* o = find(dots.substr(0, at));
+            if (o && o->d && !o->d->bin)
+                c = nested(o, in.substr(at + 1));
+            const bool ours = o && o->d && !o->d->bin;  // (then what it does not have is not in a class file either)
+            if (!c && !ours) c = load_bin(in);
+            if (!c && !ours) c = find(dots);
+        }
+        return by_binary[in] = c;
     }
     Cls* load(Source* s) {
         sources.push_back(s);
@@ -411,9 +612,10 @@ struct World {
         else {
             bool ok = false;
             for (const string& r : roots)
-                if (read(r + "/" + s->path, s->text)) { s->path = r + "/" + s->path, s->user = user(r), ok = true; break; }
+                if (fetch(r, s->path, s->text)) { s->path = (Archive::is(r) ? r + ":" : r + "/") + s->path, s->user = user(r), ok = true; if (auto m = module_at.find(r); m != module_at.end()) s->mod = m->second, s->user |= main_module && !of_jdk(s->mod->name); break; }
             if (!ok) {
                 delete s;
+                if (Cls* b = load_bin(path)) return all[full] = b;
                 size_t d = full.rfind('.');
                 if (d != string::npos)
                     if (Cls* o = find(full.substr(0, d)))
@@ -464,12 +666,16 @@ struct World {
         if (Cls* r = find(s->pkg.empty() ? n : s->pkg + "." + n)) return r;
         if (Cls* r = find("java.lang." + n)) return r;
         for (auto& [i, star] : s->imports)
-            if (star) if (Cls* r = find(i + "." + n)) return r;
+            if (star && !i.starts_with("module ")) if (Cls* r = find(i + "." + n)) return r;
+        for (auto& [i, star] : s->imports)  // (a whole module's come last)
+            if (star && i.starts_with("module ")) for (const string& p : module_packages(i.substr(7))) if (Cls* r = find(p + "." + n)) return r;
         for (auto& [i, star] : s->static_imports)
             if (star) if (Cls* o = find(i)) if (Cls* m = member_type(o, n)) return m;
         return nullptr;
     }
     T* try_type(N* n, Scope* sc, Cls* c, const Source* src) {  // a TName without its arguments
+        if (n->lit == 'f') { Cls* g = binary(n->s); return g ? mk('L', g) : nullptr; }
+        if (n->lit == 'v') { T* t = type_named(n->s, sc, c); return t ? t : Object_; }  // (of a method around a local class)
         if (!n->l) {
             if (T* t = type_named(n->s, sc, c)) return t;
             Cls* g = global_type(n->s, src);
@@ -508,6 +714,7 @@ struct World {
                     for (N* q = n; q; q = q->l) full = q->s + (full.empty() ? "" : "." + full);
                     fail(src, n->pos, "the class " + full + " is not found" + (roots.size() > 1 ? "" : string(": ") + path_hint));
                 }
+                if (main_module && t->k == 'L') may_use(src, t->c, n->pos);
                 vector<T*> a;
                 for (N* q : n->c) a.push_back(type(q, sc, c, src));
                 T* outer = nullptr;
@@ -687,6 +894,7 @@ struct World {
         if (auto i = c->meths.find(n); i != c->meths.end())
             for (Meth* m : i->second) {
                 if (m->is(Private) && top(c) != top(in) && c != in) continue;
+                if (m->is(Bridge)) continue;
                 if (m->is(Static) && c->iface && c != in) continue;
                 bool hidden = false;
                 for (Meth* o : out) if (!hidden && o->cls != c && o->d->params.size() == m->d->params.size() && same_params(o, m, in)) {
@@ -721,9 +929,11 @@ struct World {
         if (m->is(Private | Static)) return c->impl[m] = m;
         for (Cls* k = c; k; header(k), k = k->sup ? k->sup->c : nullptr) {
             if (k->iface) continue;
+            // (a bridge of a class file is asked last: what it leads to is known by the types, if they are told)
             if (auto i = k->meths.find(m->name); i != k->meths.end())
-                for (Meth* x : i->second)
-                    if (x == m || (!x->is(Static) && !x->is(Private) && x->d->params.size() == m->d->params.size() && overrides(x, m) && same_params(x, m, c)))
+                for (const uint32_t bridge : {0u, uint32_t(Bridge)}) for (Meth* x : i->second)
+                    if ((x->mods & Bridge) != bridge) continue;
+                    else if (x == m || (!x->is(Static) && !x->is(Private) && x->d->params.size() == m->d->params.size() && overrides(x, m) && same_params(x, m, c)))
                         if (!x->is(Abstract)) return c->impl[m] = x;
         }
         // The default method of the most special interface.

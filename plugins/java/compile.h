@@ -50,7 +50,9 @@ struct Result {
 
 // extra: directories with more source, OpenJDK's java.base among them, separated by ':'.
 inline Result compile(const string& path, const string& text, const string& extra, const string& libraries, const string& natives, const string& arch) {
-    const bool wasm = arch == "wasm";
+    const bool wasm = arch == "wasm", module = path.ends_with(".javamodule");
+    if (module && libraries.empty())  // (the same library as the program had)
+        if (const size_t i = text.find("\nB "); i != string::npos && text[i + 3] != '\n') return compile(path, text, extra, text.substr(i + 3, text.find('\n', i + 1) - i - 3), natives, arch);
     static const Library own{string(library_text)};
     vector<Library> libs;
     vector<string> lib_files;
@@ -64,7 +66,8 @@ inline Result compile(const string& path, const string& text, const string& extr
     Result r;
     Program* p = new Program;  // (the trees live as long as the compiler)
     Source* s = new Source;
-    s->path = path, s->text = text, s->user = s->main = true;
+    const bool jar = Archive::is(path), bin = jar || module || path.ends_with(".class");
+    s->path = path, s->text = bin ? "" : text, s->user = s->main = true;
     try {
         auto get = [](const std::unordered_map<string, string>& m, const string& k) { auto i = m.find(k); return i == m.end() ? nullptr : &i->second; };
         p->embedded = [&](const string& k) -> const string* { for (const Library& l : libs) if (auto* q = get(l.files, k)) return q; return nullptr; };
@@ -89,7 +92,36 @@ inline Result compile(const string& path, const string& text, const string& extr
             if (e > i) p->roots.push_back(extra.substr(i, e - i));
             i = e + 1;
         }
-        {
+        string main_class;  // of a jar or a class file: a/b/C
+        p->open = !wasm && !module && getenv("FTLC_JAVA_OPEN");
+        if (module) {
+            p->roots = {"/-"};
+            std::stringstream ls(text);
+            for (string l; std::getline(ls, l);) {
+                if (l.starts_with("L ")) main_class = l.substr(2);
+                if (l.starts_with("P ")) for (size_t a = 2; a < l.size();) { const size_t e = std::min(l.find(':', a), l.size()); if (e > a) p->roots.push_back(l.substr(a, e - a)); a = e + 1; }
+            }
+        } else if (jar) {
+            p->roots[0] = path;
+            string m;
+            p->fetch(path, "META-INF/MANIFEST.MF", m);
+            for (const char* fold : {"\r\n ", "\n "}) for (size_t k; (k = m.find(fold)) != string::npos;) m.erase(k, strlen(fold));
+            auto entry = [&](const string& k) { size_t i = ("\n" + m).find("\n" + k + ": "); if (i == string::npos) return string(); i += k.size() + 2; string v = m.substr(i, m.find_first_of("\r\n", i) - i); while (v.ends_with(" ")) v.pop_back(); return v; };
+            main_class = entry("Main-Class");
+            std::stringstream more(entry("Class-Path"));  // (jars beside it)
+            for (string x; more >> x;) if (x.find(':') == string::npos) p->roots.push_back((d == string::npos ? "" : path.substr(0, d + 1)) + x);
+            if (const char* e = getenv("FTLC_JAVA_MAIN")) main_class = e;
+            if (const size_t i = main_class.find('/'); i != string::npos && main_class.find('.', i) != string::npos) main_class = main_class.substr(i + 1);  // module/package.Class
+            if (string t; main_class.empty() && p->fetch(path, "module-info.class", t)) { Module q; if (Module::from_class(t, s, q)) main_class = q.main; }
+            if (main_class.empty()) fail(s, 0, "this jar does not say which class has main: FTLC_JAVA_MAIN can name it");
+            std::replace(main_class.begin(), main_class.end(), '.', '/');
+            for (const auto& [n, e] : p->archives[path]->entries)
+                if (string bytes; !n.ends_with(".class") && !n.ends_with(".java") && !n.starts_with("META-INF/MANIFEST") && p->fetch(path, n, bytes)) p->resources.push_back({n, bytes});
+            std::sort(p->resources.begin(), p->resources.end());
+        } else if (bin) {
+            main_class = ClassReader::name_of(text, s);
+            for (char x : main_class) if (x == '/') { string& root = p->roots[0]; size_t c = root.rfind('/'); root = c == string::npos ? "." : root.substr(0, c); }
+        } else {
             Parser pre(s);  // (only for the package)
             int q = pre.skip_annotation(0);
             if (pre.t[q].s == "package")
@@ -97,6 +129,26 @@ inline Result compile(const string& path, const string& text, const string& extr
                     if (pre.t[k].s != ".") { string& root = p->roots[0]; size_t c = root.rfind('/'); root = c == string::npos ? "." : root.substr(0, c); }
         }
         namespace fs = std::filesystem;
+        p->find_modules();
+        if (auto m = p->module_at.find(p->roots[0]); m != p->module_at.end()) {
+            s->mod = p->main_module = m->second;
+            p->resolve_modules(p->main_module, "");
+        }
+        p->bind_services();
+        if (p->open) {  // where the classes are, for when others come
+            std::error_code ec;
+            p->state_head = {"B " + libraries};
+            // "all": the program has the compiler and the library's archives in itself
+            if (string(getenv("FTLC_JAVA_OPEN")) == "all") {
+                string b;
+                if (World::read("/proc/self/exe", b)) p->resources.push_back({"META-INF/ftlc/compiler", b});
+                int n = 0;
+                vector<string> rest;
+                for (const string& q : p->roots) if (Archive::is(q) && World::read(q, b)) p->resources.push_back({"META-INF/ftlc/path/" + std::to_string(n++) + "-" + q.substr(q.rfind('/') + 1), b}); else rest.push_back(q);
+                for (const string& q : rest) if (!q.empty()) p->state_head.push_back("P " + fs::absolute(q, ec).string());
+            } else
+            for (const string& q : p->roots) if (!q.empty()) p->state_head.push_back("P " + fs::absolute(q, ec).string());
+        }
         for (const Library& l : libs) {
             for (const vector<string>& w : l.reflect) {
                 const vector<string> ms(w.begin() + 1, w.end());
@@ -105,19 +157,34 @@ inline Result compile(const string& path, const string& text, const string& extr
                 string dir = pkg;
                 std::replace(dir.begin(), dir.end(), '.', '/');
                 std::set<string> names;
+                auto one = [&](const string& n) {
+                    const size_t dot = n.rfind('.');
+                    if (n.starts_with(start) && dot != string::npos && (n.ends_with(".java") || (n.ends_with(".class") && n.find('$') == string::npos))) names.insert(n.substr(0, dot));
+                };
                 for (const string& root : p->roots) {
                     std::error_code ec;
-                    for (const auto& f : fs::directory_iterator(root + "/" + dir, ec))
-                        if (string n = f.path().filename().string(); n.ends_with(".java") && n.starts_with(start)) names.insert(n.substr(0, n.size() - 5));
+                    if (Archive::is(root)) {
+                        string t;
+                        p->fetch(root, "", t);
+                        for (const auto& [n, e] : p->archives[root]->entries) if (n.starts_with(dir + "/") && n.find('/', dir.size() + 1) == string::npos) one(n.substr(dir.size() + 1));
+                    } else for (const auto& f : fs::directory_iterator(root + "/" + dir, ec)) one(f.path().filename().string());
                 }
                 for (const string& n : names) p->mirrors.push_back({pkg + "." + n, ms});
             }
             for (const vector<string>& w : l.resource)
                 for (const string& root : p->roots) {
                     std::error_code ec;
+                    if (Archive::is(root)) {
+                        string t;
+                        p->fetch(root, "", t);
+                        for (const auto& [n, e] : p->archives[root]->entries)
+                            if ((n == w[0] || n.starts_with(w[0] + "/")) && !n.ends_with(".java") && !n.ends_with(".class") && std::none_of(p->resources.begin(), p->resources.end(), [&](auto& q) { return q.first == n; }) && p->fetch(root, n, t))
+                                p->resources.push_back({n, t});
+                        continue;
+                    }
                     auto one = [&](const fs::path& f) {
                         string n = f.string().substr(root.size() + 1), bytes;
-                        if (n.ends_with(".java") || std::any_of(p->resources.begin(), p->resources.end(), [&](auto& q) { return q.first == n; })) return;
+                        if (n.ends_with(".java") || n.ends_with(".class") || std::any_of(p->resources.begin(), p->resources.end(), [&](auto& q) { return q.first == n; })) return;
                         if (World::read(f.string(), bytes)) p->resources.push_back({n, bytes}), r.read.push_back(f.string());
                     };
                     const string at = root + "/" + w[0];
@@ -126,16 +193,20 @@ inline Result compile(const string& path, const string& text, const string& extr
                 }
         }
         p->start();
-        Cls* c = p->load(s);
-        if (!c) fail(s, 0, "this file has no class");
+        if (module) r.code = p->build_module(text, main_class);
+        else {
+        Cls* c = bin ? p->binary(main_class) : p->load(s);
+        if (!c) fail(s, 0, bin ? "the class " + main_class + " is not found" : "this file has no class");
         for (Cls* k = c;;) {  // (the class with main, if the first has none)
             if (!p->methods(k, "main").empty()) { c = k; break; }
             bool found = false;
-            for (auto& [n, q] : p->all) if (q->src == s && !q->outer && !p->methods(q, "main").empty()) c = q, found = true;
+            for (auto& [n, q] : p->all) if (q->src == (bin ? c->src : s) && !q->outer && !p->methods(q, "main").empty()) c = q, found = true;
             (void)found;
             break;
         }
         r.code = p->build(c);
+        }
+        if (!module) p->tell_modules();
         r.classes = p->used_list.size(), r.methods = p->reached_list.size();
         if (!p->failures.empty()) throw p->failures[0];
         // "#IF name#", "#ELSE#", "#END#": for one processor or system.
@@ -148,7 +219,7 @@ inline Result compile(const string& path, const string& text, const string& extr
             if (wanted()) o += r.code.substr(at, x == string::npos ? x : x - at);
             if (x == string::npos) break;
             const size_t n = r.code.find('#', x + 1);
-            if (r.code[x + 1] == 'I') on.push_back(r.code.compare(x + 4, n - x - 4, arch) == 0);
+            if (r.code[x + 1] == 'I') on.push_back(r.code.compare(x + 4, n - x - 4, arch) == 0 || (p->open && r.code.compare(x + 4, n - x - 4, "open") == 0));
             else if (r.code[x + 2] == 'L') on.back() = !on.back();
             else on.pop_back();
             at = n + 1;
@@ -171,7 +242,8 @@ inline Result compile(const string& path, const string& text, const string& extr
     }
     r.resources = std::move(p->resources), r.skips = p->skips;
     r.read.insert(r.read.end(), lib_files.begin(), lib_files.end());
-    for (Source* q : p->sources) if (q->path[0] == '/' || q->user) r.read.push_back(q->path);
+    for (auto& [n, a] : p->archives) if (n != path) r.read.push_back(n);
+    for (Source* q : p->sources) if ((q->path[0] == '/' || q->user) && q->path.find(".jar") == string::npos && q->path.find(".zip:") == string::npos && q->path.find(".jmod") == string::npos) r.read.push_back(q->path);
     return r;
 }
 

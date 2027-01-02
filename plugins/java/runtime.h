@@ -12,12 +12,20 @@ struct O { int id, h; };
 struct A : O { int n, pad; };
 struct FI { int cls; const char* name; int off; char kind; };
 union JV { int64_t j; int32_t i; double d; float f; bool z; int8_t b; int16_t s; char16_t c; O* l; };
-struct MI { int cls; const char *name, *params; char ret; bool stat; JV (*call)(O*, const JV*); };
+struct MI { int cls; const char *name, *params; char ret; bool stat; void (*call)(O*, const JV*, JV*); };
+#IF open#
+static FI* field_table;
+#ELSE#
 extern const FI field_table[];
+#END#
+#IF open#
+static MI* method_table;
+#ELSE#
 extern const MI method_table[];
+#END#
 struct RI { const char* name; const char* data; int size; };
 extern const RI resource_table[];
-struct KI { const char* name; int arr, elem; unsigned size; const uint16_t* refs; bool (*store)(O*); int flags, super; O* (*values)(int); };
+struct KI { const char* name; int arr, elem; unsigned size; const uint16_t* refs; bool (*store)(O*); int flags, super; O* (*values)(int); const int* above; };
 #IF wasm#
 typedef O* volatile Ref;  // for the collector, which cannot see the engine's registers
 typedef uint32_t Word;
@@ -30,7 +38,16 @@ static constexpr const char* java_cpu = "aarch64";
 #ELSE#
 static constexpr const char* java_cpu = sizeof(void*) == 4 ? "wasm32" : "amd64";
 #END#
+#IF open#
+static KI* kinfo;
+static int ids_end;
+static O* rt_pending;  // an exception on its way between a program and a module
+static bool rt_is(int id, int type);
+static void* rt_impl(int id, int k, const char* name);
+static void rt_check();
+#ELSE#
 extern const KI kinfo[];
+#END#
 // An exception on its way: the collector must know it, and C++ keeps it where that does not look.
 struct Ex {
     O* o; Ex *p, *n;
@@ -121,6 +138,9 @@ static bool sweep_some(int c) {
     return false;
 }
 extern O** const roots[];
+#IF open#
+static O** more_roots[65536]; static size_t more_root_n;
+#END#
 
 // ---- threads: one runs Java at a time, and hands over where it blocks, or after a while to one that waits
 struct Thr {
@@ -341,6 +361,10 @@ static void drain() {
     if (weak_pending) mark(weak_pending);
     weak_n = 0;
     for (O** const* r = roots; *r; ++r) mark(**r);
+#IF open#
+    if (rt_pending) mark(rt_pending);
+    for (size_t i = 0; i < more_root_n; ++i) mark(*more_roots[i]);
+#END#
     for (Ex* e = Ex::first; e; e = e->n) mark(e->o);
     live_bytes = 0;
     drain();
@@ -436,6 +460,7 @@ static inline void gc_poll() { if constexpr (!collects_anywhere) if (since_gc > 
 static inline O* gmk_obj(size_t n, int id) { gc_poll(); return mk_obj(n, id); }
 
 // ---- arrays
+//[shared
 template <class T> static inline T* ad(O* a) { return (T*)((char*)a + 16); }
 static inline int len(O* a) { return ((A*)nn(a))->n; }
 template <class T> static inline T& at(O* a, int i) {
@@ -444,6 +469,7 @@ template <class T> static inline T& at(O* a, int i) {
     return ad<T>(a)[i];
 }
 [[noreturn, gnu::cold, gnu::noinline]] static void bad_store(O* v) { throw_new(ASE, kinfo[v->id].name); }
+//shared]
 static inline O* aset(O* a, int i, O* v) {
     O*& p = at<O*>(a, i);
     if (v) if (auto* s = kinfo[a->id].store; s && !s(v)) [[unlikely]] bad_store(v);
@@ -469,11 +495,13 @@ static O* gnewmulti(const int* id, const int* n, int k) { gc_poll(); return newm
 static O* arrclone(O* a) { nn(a); const size_t n = bytes_of(a); O* o = alloc(n); memcpy(o, a, n); o->h = 0; return o; }
 
 // ---- arithmetic
+//[shared
 [[noreturn, gnu::cold, gnu::noinline]] static void by_zero() { throw_new(AE, "/ by zero"); }
 template <class T> static inline T jdiv(T a, T b) { if (b == 0) [[unlikely]] by_zero(); return b == -1 ? T(0 - uint64_t(a)) : T(a / b); }
 template <class T> static inline T jrem(T a, T b) { if (b == 0) [[unlikely]] by_zero(); return b == -1 ? T(0) : T(a % b); }
 static inline int32_t d2i(double d) { return d != d ? 0 : d <= -2147483648.0 ? (-2147483647 - 1) : d >= 2147483647.0 ? 2147483647 : int32_t(d); }
 static inline int64_t d2l(double d) { return d != d ? 0 : d <= -9223372036854775808.0 ? (-9223372036854775807LL - 1) : d >= 9223372036854775808.0 ? 9223372036854775807LL : int64_t(d); }
+//shared]
 )RT";
 
 inline const char* const runtime_after = R"RT(
@@ -620,7 +648,7 @@ static void N_java_lang_System_arraycopy(O* a, int32_t i, O* b, int32_t j, int32
 
 // ---- classes
 static O* class_obj(int id) {
-    static C_java_lang_Class* k = (C_java_lang_Class*)calloc(size_t(ID_MAX), sizeof(C_java_lang_Class));
+    static C_java_lang_Class* k = (C_java_lang_Class*)calloc(#IF open#65536#ELSE#size_t(ID_MAX)#END#, sizeof(C_java_lang_Class));
     k[id].id = ID_java_lang_Class, k[id].f_num = id;
     return (O*)&k[id];
 }
@@ -777,7 +805,7 @@ static O* jni_pending;
 static O** jni_refs; static size_t jni_ref_n, jni_ref_cap;
 static void mark_jni() { if (jni_pending) mark(jni_pending); for (size_t i = 0; i < jni_ref_n; ++i) if (jni_refs[i]) mark(jni_refs[i]); }
 static std::string slashes(const char* n) { std::string s = n; for (char& c : s) if (c == '/') c = '.'; return s; }
-static int class_named(const std::string& n) { for (int i = 1; i < ID_MAX; ++i) if (n == kinfo[i].name) return i; return 0; }
+static int class_named(const std::string& n) { for (int i = 1; i < #IF open#ids_end#ELSE#ID_MAX#END#; ++i) if (kinfo[i].name && n == kinfo[i].name) return i; return 0; }
 static int jclass_id(O* c) { return ((C_java_lang_Class*)c)->f_num; }
 static const MI* method_named(int id, const char* n, const std::string& params) {
     for (int k = id; k; k = kinfo[k].super) for (const MI* m = method_table; m->name; ++m) if (m->cls == k && strcmp(m->name, n) == 0 && params == m->params) return m;
@@ -785,6 +813,9 @@ static const MI* method_named(int id, const char* n, const std::string& params) 
     return nullptr;
 }
 static const FI* field_named(int id, const char* n) { for (int k = id; k; k = kinfo[k].super) for (const FI* f = field_table; f->name; ++f) if (f->cls == k && strcmp(f->name, n) == 0) return f; return nullptr; }
+#IF open#
+static void rt_check() { if (rt_pending) [[unlikely]] { O* e = rt_pending; rt_pending = nullptr; jthrow(e); } }
+#END#
 #JNI#
 #IF wasm#
 #ELSE#
@@ -811,7 +842,7 @@ static const MI* jni_GetMethodID(void*, O* c, const char* n, const char* sig) {
 }
 struct FieldOffset;
 static FieldOffset* jni_GetFieldID(void*, O* c, const char* n, const char*) { JniTurn t; const FI* f = field_named(jclass_id(c), n); if (!f) jni_throw(ULE, (std::string(kinfo[jclass_id(c)].name) + "." + n).c_str()); return (FieldOffset*)uintptr_t(f ? f->off : 0); }
-static JV jni_run(const MI* m, O* o, const JV* a) { NoGc held; JV r{}; try { r = m->call(o, a); } catch (Ex& e) { jni_pending = e.o; } return r; }
+static JV jni_run(const MI* m, O* o, const JV* a) { NoGc held; JV r{}; try { m->call(o, a, &r);#IF open# rt_check();#END# } catch (Ex& e) { jni_pending = e.o; } return r; }
 static void jni_args(const MI* m, va_list ap, JV* a) {
     for (const char* p = m->params; *p; ++a)
         switch (*p++) {
@@ -1175,7 +1206,11 @@ static O* N_java_lang_Class_call0(int32_t k, O* o, O* prims, O* refs) {
     for (int i = 0; i < len(refs); ++i) if (ad<O*>(refs)[i]) a[i].j = 0, a[i].l = ad<O*>(refs)[i]; else a[i].j = ad<int64_t>(prims)[i];
     Ref self = o, kept = prims;  // (the arguments are in refs)
     Ref kept_refs = refs;
-    JV r = m.call(o, a);
+    JV r{};
+    m.call(o, a, &r);
+#IF open#
+    rt_check();
+#END#
     (void)self, (void)kept, (void)kept_refs;
     if (m.ret == 'L') return r.l;
     if (m.ret != 'V') ad<int64_t>(prims)[len(refs)] = r.j;
@@ -1351,7 +1386,11 @@ static void N_jdk_internal_misc_Unsafe_freeMemory(O*, int64_t p) { free((void*)p
 static void N_jdk_internal_misc_Unsafe_copy0(O*, O* a, int64_t i, O* b, int64_t j, int64_t n) { memmove((char*)b + j, (char*)a + i, size_t(n)); }
 
 // ---- start and end
+static void rt_open();
 static void rt_start(int, char**) {
+#IF open#
+    rt_open();
+#END#
 #IF wasm#
     main_thr.base = (char*)uintptr_t(0x10000 + (8 << 20));
     me = &main_thr;
@@ -1383,6 +1422,111 @@ static O* rt_args(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) ad<O*>(a)[i - 1] = jstr(argv[i]);
     return a;
 }
+#IF open#
+// ---- modules: classes that were not there when the program was compiled. ftlc's java plugin makes a library of them for it.
+static std::unordered_map<std::string, void*>& rt_names() { static std::unordered_map<std::string, void*> m; return m; }
+static std::unordered_map<uint64_t, void*>& rt_impls() { static std::unordered_map<uint64_t, void*> m; return m; }
+static std::string& rt_state() { static std::string s; return s; }
+static struct { uint64_t key; void* p; } rt_cache[1024];
+static void* rt_impl(int id, int k, const char* name) {
+    const uint64_t key = uint64_t(unsigned(k)) << 32 | unsigned(id);
+    auto& c = rt_cache[(uint64_t(unsigned(k)) * 31 + unsigned(id)) & 1023];
+    if (c.key == key && c.p) return c.p;
+    auto i = rt_impls().find(key);
+    if (i == rt_impls().end()) throw_new(AME, (std::string(kinfo[id].name) + "." + name).c_str());
+    c.key = key;
+    return c.p = i->second;
+}
+static bool rt_is(int id, int type) { if (id == type) return true; for (const int* p = kinfo[id].above; p && *p; ++p) if (*p == type) return true; return false; }
+static void* rt_find(const char* n) { auto i = rt_names().find(n); return i == rt_names().end() ? nullptr : i->second; }
+static void rt_class(int id, const KI* k, void* store, void* values) { const int arr = kinfo[id].arr; kinfo[id] = *k, kinfo[id].store = (bool (*)(O*))store, kinfo[id].values = (O* (*)(int))values; if (!kinfo[id].arr) kinfo[id].arr = arr; if (id >= ids_end) ids_end = id + 1; }
+static bool rt_fits(int id, O* v) { return kinfo[id].store(v); }
+static void rt_array(int elem, int id) { kinfo[elem].arr = id; }
+static void rt_add(int k, int id, void* p) { rt_impls()[uint64_t(unsigned(k)) << 32 | unsigned(id)] = p; }
+static void rt_name(const char* n, void* p) { rt_names()[n] = p; }
+static void rt_root(O** p) { if (more_root_n < 65536) more_roots[more_root_n++] = p; }
+static void rt_field(const FI* f) { int n = 0; while (field_table[n].name) ++n; field_table[n] = *f; }
+static void rt_method(const MI* m, void* call) {
+    int n = 0;
+    for (; method_table[n].name; ++n) if (method_table[n].cls == m->cls && strcmp(method_table[n].name, m->name) == 0 && strcmp(method_table[n].params, m->params) == 0) return;
+    method_table[n] = *m, method_table[n].call = (void (*)(O*, const JV*, JV*))call;
+}
+static void rt_text(const char* s) { rt_state() += s; }
+static void rt_init_begin(Init* i, int* mine) { while (i->by && i->by != cur) block(1000000); if (!i->by && !i->done) i->by = cur, *mine = 1; }
+static void rt_init_end(Init* i) { i->done = true, i->by = nullptr; }
+static void rt_exports();
+extern const char* const program_state;
+extern const KI kinfo0[];
+extern const FI field_table0[];
+extern const MI method_table0[];
+static void rt_open() {
+    auto table = [](size_t n) { return mmap(nullptr, n, 3, 0x4022, -1, 0); };
+    kinfo = (KI*)table(65536 * sizeof(KI)), memcpy(kinfo, kinfo0, size_t(ID_MAX) * sizeof(KI)), ids_end = ID_MAX;
+    field_table = (FI*)table(1000000 * sizeof(FI)), method_table = (MI*)table(1000000 * sizeof(MI));
+    for (int i = 0; field_table0[i].name; ++i) field_table[i] = field_table0[i];
+    for (int i = 0; method_table0[i].name; ++i) method_table[i] = method_table0[i];
+}
+static std::string rt_option(const char* name) {  // -Dname=... of JAVA_OPTIONS
+    const char* o = getenv("JAVA_OPTIONS");
+    const std::string s = o ? " " + std::string(o) : "", key = std::string(" -D") + name + "=";
+    const size_t i = s.find(key);
+    return i == std::string::npos ? "" : s.substr(i + key.size(), s.find(' ', i + key.size()) - i - key.size());
+}
+static std::string rt_class_path() { std::string p = rt_option("java.class.path"); if (const char* e = getenv("CLASSPATH"); p.empty() && e) p = e; return p.empty() ? "." : p; }
+static const RI* rt_resource(const char* n) { for (const RI* r = resource_table; r->name; ++r) if (strcmp(r->name, n) == 0) return r; return nullptr; }
+static int rt_load(const std::string& name, const std::string& where) {
+    if (rt_names().empty()) rt_exports(), rt_state() = program_state;
+    char dir[] = "/tmp/ftlc-java-XXXXXX";
+    if (!mkdtemp(dir)) return 0;
+    const std::string d = dir, in = d + "/module.javamodule", so = d + "/" + name + ".so", log = d + "/log";
+    auto put = [](const std::string& file, const char* p, size_t n) { const int f = open(file.c_str(), 01101, 0700); if (f < 0) return false; while (n) { const ssize_t k = write(f, p, n); if (k <= 0) break; p += k, n -= size_t(k); } close(f); return n == 0; };
+    std::string text = "L " + name + "\nP " + (where.empty() ? rt_class_path() : where + ":" + rt_class_path()) + "\n", files;
+    // What the program has in itself for this: the library's classes and the compiler
+    for (const RI* r = resource_table; r->name; ++r)
+        if (strncmp(r->name, "META-INF/ftlc/path/", 19) == 0) { const std::string f = d + "/" + (r->name + 19); put(f, r->data, size_t(r->size)), text += "P " + f + "\n", files += f + "\n"; }
+    text += rt_state();
+    put(in, text.data(), text.size());
+    std::string tool;
+    if (const char* e = getenv("FTLC_JAVA_COMPILER")) tool = e;
+    else if (const RI* r = rt_resource("META-INF/ftlc/compiler")) tool = d + "/ftlc", put(tool, r->data, size_t(r->size)), files += tool + "\n";
+    else tool = "ftlc-plugins";
+    writer(1).flush();
+    const pid_t pid = fork();
+    if (!pid) {
+        const int f = open(log.c_str(), 01101, 0600);
+        dup2(f, 1), dup2(f, 2);
+        const char* level = getenv("FTLC_JAVA_LEVEL");
+        char* argv[] = {(char*)tool.c_str(), (char*)(level ? level : "-O2"), (char*)"-w", (char*)"-shared", (char*)in.c_str(), (char*)"-o", (char*)so.c_str(), nullptr};
+        execvp(argv[0], argv);
+        dprintf(2, "%s cannot be started: FTLC_JAVA_COMPILER names ftlc with its java plugin\n", argv[0]);
+        _exit(127);
+    }
+    int st = 0;
+    leave();
+    while (waitpid(pid, &st, 0) < 0 && errno == 4) {}
+    enter_again();
+    std::string said;
+    if (const int f = open(log.c_str(), 0); f >= 0) { char b[4096]; for (ssize_t n; (n = read(f, b, sizeof b)) > 0;) said.append(b, size_t(n)); close(f); }
+    void* lib = st == 0 ? dlopen(so.c_str(), 2) : nullptr;
+    if (st == 0 && !lib) said = dlerror();
+    void (*start)(void* (*)(const char*)) = lib ? (void (*)(void* (*)(const char*)))dlsym(lib, "ftlc_java_module") : nullptr;
+    if (!getenv("FTLC_JAVA_KEEP")) {
+        for (const std::string& f : {in, so, log}) unlink(f.c_str());
+        for (size_t a = 0, e; (e = files.find('\n', a)) != std::string::npos; a = e + 1) unlink(files.substr(a, e - a).c_str());
+        rmdir(dir);
+    } else dprintf(2, "module for %s: %s\n", name.c_str(), dir);
+    if (!start) {
+        if (said.find("class " + name + " is not found") != std::string::npos) return 0;
+        throw_new(ULE, (name + " could not be compiled: " + said.substr(0, 1500)).c_str());
+    }
+    start(rt_find);
+    rt_check();
+    return class_named(name);
+}
+static int32_t N_java_lang_Class_load0(O* n, O* path) { return rt_load(utf8(nn(n)), path ? utf8(path) : ""); }
+#ELSE#
+static int32_t N_java_lang_Class_load0(O*, O*) { return 0; }
+#END#
 static void rt_end() { M_java_lang_System_flush(); writer(1).flush(); }
 )RT";
 
@@ -1408,6 +1552,8 @@ inline const char* const runtime_headers = R"RT(
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <unordered_map>
+#include <vector>
 )RT";
 
 }

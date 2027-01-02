@@ -1,14 +1,14 @@
 // MIT License, see LICENSE
 // A whole program: everything main reaches, as one C++ file.
 #pragma once
-#include "gen.h"
+#include "bytecode.h"
 
 namespace JavaAot {
 
 extern const char* const runtime_before;  // the heap and arithmetic
 extern const char* const runtime_after;   // the native methods
 
-struct Program : Code {
+struct Program : ByteCode {
     std::map<Cls*, std::map<int, string>> inits;  // code of a class's static initializers, in order
     std::set<Cls*> init_done, instance_init;
     std::set<Meth*> protos_done;
@@ -51,7 +51,7 @@ struct Program : Code {
             return false;
         }
     }
-    vector<string> skips;
+
     static string quoted(const string& s) { string o = "\""; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += c; } return o + "\""; }
     void gen_method(Meth* m) {
         sig_of(m);
@@ -140,12 +140,12 @@ struct Program : Code {
             }
             if (jni_types.empty()) protos += jni_types = "struct JNIEnv_;class _jobject;class _jclass;class _jstring;class _jthrowable;class _jarray;class _jobjectArray;class _jbooleanArray;class _jbyteArray;class _jcharArray;class _jshortArray;class _jintArray;class _jlongArray;class _jfloatArray;class _jdoubleArray;\n";
             protos += "extern \"C\" " + jni_type(m->ret) + " " + linked + "(" + types + ");\n";
-            bodies += head(m, true) + "{if(!jni_table[6])[[unlikely]]jni_start();" + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=(" + rt + ")") + linked + "((JNIEnv_*)&jni_env,(" + (m->is(Static) ? "_jclass*" : "_jobject*") + ")self" + given + ");" + (away ? "enter_again();" : "") + "jni_check();" + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
+            bodies += head(m, true) + "{if(!jni_table[6])[[unlikely]]jni_start();" + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=(" + rt + ")") + linked + "((JNIEnv_*)" + (base.on ? "jni_env_" : "&jni_env") + ",(" + (m->is(Static) ? "_jclass*" : "_jobject*") + ")self" + given + ");" + (away ? "enter_again();" : "") + "jni_check();" + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
             return;
         }
         if (wasm) { bodies += head(m, true) + "{throw_new(ULE," + quoted(n) + ");}\n"; return; }
         bodies += head(m, true) + "{static " + rt + "(*f)(" + cs + ");if(!f)[[unlikely]]f=(" + rt + "(*)(" + cs + "))jni_find(" + quoted(n) + "," + quoted(n + "__" + jni_name(d)) + ");"
-            + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=") + "f(&jni_env,self" + as + ");" + (away ? "enter_again();" : "") + "jni_check();"
+            + (m->is(Static) ? "O*self=class_obj(ID_" + m->cls->c + ");" : "") + (away ? "leave();" : "") + (v ? "" : rt + " r=") + "f(" + (base.on ? "jni_env_" : "&jni_env") + ",self" + as + ");" + (away ? "enter_again();" : "") + "jni_check();"
             + (v ? "" : z ? "return r!=0;" : "return r;") + "}\n";
     }
     void gen_method_(Meth* m) {
@@ -154,12 +154,13 @@ struct Program : Code {
         sig(m);
         if (m->is(Native)) {
             if (m->c == "N_java_lang_Class_values0") enum_values = true;
+            if (base.on && string(runtime_after).find(" " + m->c + "(") != string::npos) err("the native method " + m->name + " is not in the program");
             if (string(runtime_after).find(" " + m->c + "(") == string::npos) gen_jni(m);
             if (m->c == "N_java_lang_System_open1" || m->c.starts_with("N_java_lang_foreign_Linker")) jni_used = true;
             return;
         }
         protos += head(m, false) + ";\n";
-        if (m->is(Abstract) || !m->d->body) {
+        if (m->is(Abstract) || (!m->d->body && !m->d->code)) {
             bodies += head(m, true) + "{throw_new(AME,\"abstract method\");}\n";
             return;
         }
@@ -176,14 +177,17 @@ struct Program : Code {
         }
         push();
         if (m->is(Sync_)) code += "Synchronized sy(" + (m->is(Static) ? "class_obj(" + type_id(mk('L', m->cls)) + ")" : string("self")) + ");\n", all_used();
-        if (m->name == "<init>") gen_ctor(m);
+        if (m->d->code) {
+            vector<std::pair<string, T*>> as;
+            for (size_t i = 0; i < m->ps.size(); ++i) as.push_back({sc->up->v[m->d->params[i]->s]->c, m->ps[i]});
+            bytecode(*m->d->code, m->is(Static), as, m->ret, m->cls->simple + "." + m->name);
+        } else if (m->name == "<init>") gen_ctor(m);
         else stmt(m->d->body);
         string sg = "static " + cty(m->ret) + " " + m->c + "(" + (m->is(Static) ? ps.empty() ? "" : ps.substr(1) : "O* self_p" + ps) + ")";
         bodies += sg + "{\n" + keep + "\n" + declared(fn->decls, code) + code;
-        if (m->ret->k != 'V' && !ends_sure(m->d->body)) bodies += "__builtin_unreachable();\n";
+        if (m->ret->k != 'V') bodies += "__builtin_unreachable();\n";
         bodies += "}\n";
     }
-    static bool ends_sure(N* b) { return !b->c.empty() && (b->c.back()->k == K::Return || b->c.back()->k == K::Throw) && false; }
     bool narrower(Meth* m, size_t i) {  // whether it overrides one that takes more than it, as compareTo(T) does
         T* e = erase(m->ps[i]);
         if (e == Object_) return false;
@@ -319,17 +323,17 @@ struct Program : Code {
         });
     }
     void gen_class_init(Cls* c) {
-        if (!c->d) return;
+        if (!c->d || base.has("ci_" + c->c)) return;
         int order = 0;
         for (Member& m : c->d->members) {
             ++order;
-            if (m.kind == Member::Init && m.mods & Static) static_chunk(c, order, [&] { stmt(m.init); });
-            if (m.kind == Member::Field && m.f->mods & Static && m.f->init && user_src(c)) use_static(c->fields[m.f->name]);
+            if (m.kind == Member::Init && m.mods & Static) static_chunk(c, order, [&] { if (m.m && m.m->code) bytecode(*m.m->code, true, {}, V, c->simple + " static {}"); else stmt(m.init); });
+            if (m.kind == Member::Field && m.f->mods & Static && m.f->init && (user_src(c) || c->d->bin)) use_static(c->fields[m.f->name]);
         }
     }
     bool enum_values = false;
+    size_t st = 0, in = 0, en = 0;
     void settle() {  // until nothing new is reached
-        size_t st = 0, in = 0, en = 0;
         for (bool more = true; more;) {
             more = false;
             while (!work.empty()) { Meth* m = work.back(); work.pop_back(); gen_method(m), reached_list.push_back(m), more = true; }
@@ -339,6 +343,7 @@ struct Program : Code {
             if (enum_values)  // (Class.getEnumConstants may be asked of any enum)
                 for (; en < used_list.size(); ++en)
                     if (Cls* c = used_list[en]; c->d && c->d->kind == ClassDecl::Enum) enum_lits.insert(c), reach(c->meths["values"][0]), want_init(c), more = true;
+            if (!more && work.empty()) more = provide_services();
         }
     }
 
@@ -377,16 +382,56 @@ struct Program : Code {
             want_init(c);
             if (!main_static) { need_ctors(c); make(c); reach(c->ctors[0]), factories.insert(c->ctors[0]); }
         }
+        if (open) open_up();
         settle();
         return failures.empty() ? output() : string();
     }
+#include "open.h"
     // What the project names: classes and methods that only strings mention, and files that are to be in the program.
     struct Mirror { string cls; vector<string> methods; };
     vector<Mirror> mirrors;
     vector<std::pair<string, string>> resources;  // a name and its bytes
     vector<Meth*> mirrored;
+    size_t mirrors_done = 0;
+    // Who provides a service is asked for by name, when there is a ServiceLoader
+    std::set<string> services_done;
+    bool provide_services() {
+        auto l = all.find("java.util.ServiceLoader");
+        if (l == all.end() || !l->second->used) return false;
+        bool more = false;
+        for (auto& [n, by] : services) {
+            auto i = all.find(n);
+            if (i == all.end() || !i->second->used || !services_done.insert(n).second) continue;
+            for (const string& b : by) mirrors.push_back({b, {"<init>", "provider"}});
+            more = true;
+        }
+        if (more) { Saved s(*this); at_meth = nullptr; mirror(); }
+        return more;
+    }
+    void tell_modules() {
+        for (const string& n : services_done) { string t; for (const string& b : services[n]) t += b + "\n"; resources.push_back({"META-INF/ftlc/services/" + n, t}); }
+        if (!main_module) return;
+        string o;
+        auto list = [](const vector<string>& v) { string s; for (const string& x : v) s += " " + x; return s; };
+        for (auto& [n, m] : modules) {
+            if (!m->resolved || of_jdk(n)) continue;
+            auto pkg = [&](const string& f) { if ((f.ends_with(".class") || f.ends_with(".java")) && f.rfind('/') != string::npos) { string q = f.substr(0, f.rfind('/')); std::replace(q.begin(), q.end(), '/', '.'); if (!q.starts_with("META-INF")) m->packages.insert(q); } };
+            if (Archive::is(m->root)) for (auto& [f, e] : archives[m->root]->entries) pkg(f);
+            else { std::error_code ec; for (const auto& e : std::filesystem::recursive_directory_iterator(m->root, ec)) if (const string f = e.path().string(); f.size() > m->root.size()) pkg(f.substr(m->root.size() + 1)); }
+            o += "module " + n + " " + (m->version.empty() ? "-" : m->version) + (m->open ? " open" : " -") + "\npackages" + list({m->packages.begin(), m->packages.end()}) + "\n";
+            bool base_ = false;
+            for (const Module::Needs& q : m->needs) o += "requires " + q.name + (q.transitive ? " transitive" : "") + (q.optional ? " static" : "") + "\n", base_ |= q.name == "java.base";
+            if (!base_) o += "requires java.base mandated\n";
+            for (const Module::Gives& g : m->exports) o += "exports " + g.package + list(g.to) + "\n";
+            for (const Module::Gives& g : m->opens) o += "opens " + g.package + list(g.to) + "\n";
+            o += "uses" + list(m->uses) + "\n";
+            for (auto& [q, by] : m->provides) o += "provides " + q + list(by) + "\n";
+        }
+        resources.push_back({"META-INF/ftlc/modules", o});
+    }
     void mirror() {
-        for (const Mirror& r : mirrors) {
+        for (; mirrors_done < mirrors.size(); ++mirrors_done) {
+            const Mirror r = mirrors[mirrors_done];
             Cls* c = find(r.cls);
             if (!c) { skips.push_back("reflect " + r.cls + ": not found"); continue; }
             header(c), need_ctors(c), type_id(mk('L', c));
@@ -399,8 +444,8 @@ struct Program : Code {
         }
     }
     string tables_out() {
-        string o = "const FI field_table[]={", w, t = "const MI method_table[]={";
-        for (Cls* c : used_list) if (!c->lambda && !c->iface) for (Fld* f : c->field_list)
+        string o = string("const FI field_table") + (open ? "0" : "") + "[]={", w, t = string("const MI method_table") + (open ? "0" : "") + "[]={";
+        for (Cls* c : used_list) if (!c->lambda && !c->iface && !(base.on && base.ids.contains(c->c))) for (Fld* f : c->field_list)
             if (!(f->mods & Static)) o += "{ID_" + c->c + ",\"" + f->name + "\",int(__builtin_offsetof(" + c->cname() + "," + f->c + ")),'" + (ref(field_t(f)) ? 'L' : f->t->k) + "'},";
         o += "{0,nullptr,0,0}};\n";
         int k = 0;
@@ -412,8 +457,10 @@ struct Program : Code {
             }
             const char rk = ref(m->ret) ? 'L' : m->ret->k;
             const string call = (m->is(Static) ? m->c + "(" + (as.empty() ? "" : as.substr(1)) : (m->name == "<init>" ? "" : "V_") + m->c + "(o" + as) + ")";
-            w += "static JV W" + std::to_string(k) + "([[maybe_unused]] O* o,[[maybe_unused]] const JV* a){JV r{};" + ((m->is(Static) || m->name == "<init>") && m->cls->inited ? "ci_" + m->cls->c + "();" : "") + (rk == 'V' ? call : string("r.") + (rk == 'L' ? 'l' : char(rk | 32)) + "=" + call) + ";return r;}\n";
-            t += "{ID_" + m->cls->c + "," + quoted(m->name) + "," + quoted(d) + ",'" + rk + "'," + (m->is(Static) ? "true" : "false") + ",W" + std::to_string(k++) + "},";
+            w += "static void W" + std::to_string(k) + "([[maybe_unused]] O* o,[[maybe_unused]] const JV* a,[[maybe_unused]] JV* r){" + (base.on ? "try{" : "") + ((m->is(Static) || m->name == "<init>") && m->cls->inited ? "ci_" + m->cls->c + "();" : "") + (rk == 'V' ? call : string("r->") + (rk == 'L' ? 'l' : char(rk | 32)) + "=" + call) + (base.on ? ";}catch(Ex& e){*rt_pending_=e.o;}}\n" : ";}\n");
+            t += "{ID_" + m->cls->c + "," + quoted(m->name) + "," + quoted(d) + ",'" + rk + "'," + (m->is(Static) ? "true" : "false") + (base.on ? string(",nullptr") : ",W" + std::to_string(k)) + "},";
+            if (base.on) method_calls += "rt_method(&new_methods[" + std::to_string(k) + "],(void*)W" + std::to_string(k) + ");";
+            ++k;
         }
         return o + w + t + "{0,nullptr,nullptr,0,false,nullptr}};\n";
     }
@@ -444,6 +491,7 @@ struct Program : Code {
         };
         walk(Object_->c);
         std::map<T*, int> arr_ids;
+        if (open) for (Meth* m : virt_list) virt_no[m] = int(virt_no.size());
         for (auto& [t, n] : arrays) arr_ids[t] = next++;
         o += "enum:int{";
         for (char c : string("ZBSCIJFD")) o += string("ID_P_") + c + "=" + std::to_string(string("ZBSCIJFD").find(c) + 1) + ",";
@@ -490,6 +538,18 @@ struct Program : Code {
         o += after;
         dispatch_out(o, order, arr_ids, next);
         inits_out(o);
+        factories_out(o);
+        o += bodies;
+        o += tables_out();
+        if (open) o += exports_out(order, arr_ids);
+        o += "const RI resource_table[]={#RESOURCES#{nullptr,nullptr,0}};\n";
+        o += "int main(int argc,char**argv){rt_start(argc,argv);int rc=0;try{" + string(main_->cls->inited ? "ci_" + main_->cls->c + "();" : "");
+        string self_ = main_static ? "" : "K_" + main_->cls->ctors[0]->c + "()";
+        o += main_->c + "(" + self_ + (main_args ? string(main_static ? "" : ",") + "rt_args(argc,argv)" : "") + ");";
+        o += "}catch(Ex& e){rc=1;try{M_java_lang_Throwable_uncaught(e.o);}catch(Ex&){}}M_java_lang_Thread_finish();rt_end();return rc;}\n";
+        return o;
+    }
+    void factories_out(string& o) {
         for (Meth* m : factories) {
             Cls* c = m->cls;
             string ps, in, as, held;
@@ -500,14 +560,6 @@ struct Program : Code {
             for (size_t i = 0; i < m->ps.size(); ++i) ps += "," + cty(m->ps[i]) + " a" + std::to_string(i), held += ref(m->ps[i]) ? "Ref r" + std::to_string(i) + "=a" + std::to_string(i) + ";" : "", as += (ref(m->ps[i]) ? ",r" : ",a") + std::to_string(i);
             o += "static O* K_" + m->c + "(" + (ps.empty() ? "" : ps.substr(1)) + "){" + held + "Ref t=gmk_obj(sizeof(" + c->cname() + "),ID_" + c->c + ");" + in + m->c + "(t" + as + ");return t;}\n";
         }
-        o += bodies;
-        o += tables_out();
-        o += "const RI resource_table[]={#RESOURCES#{nullptr,nullptr,0}};\n";
-        o += "int main(int argc,char**argv){rt_start(argc,argv);int rc=0;try{" + string(main_->cls->inited ? "ci_" + main_->cls->c + "();" : "");
-        string self_ = main_static ? "" : "K_" + main_->cls->ctors[0]->c + "()";
-        o += main_->c + "(" + self_ + (main_args ? string(main_static ? "" : ",") + "rt_args(argc,argv)" : "") + ");";
-        o += "}catch(Ex& e){rc=1;try{M_java_lang_Throwable_uncaught(e.o);}catch(Ex&){}}M_java_lang_Thread_finish();rt_end();return rc;}\n";
-        return o;
     }
     bool is_enum(Cls* c) {
         for (Cls* k = c; k; k = k->sup ? k->sup->c : nullptr) if (k->d && k->d->kind == ClassDecl::Enum) return true;
@@ -521,21 +573,21 @@ struct Program : Code {
         for (auto& [t, i] : arr_ids) by_id[i] = t;
     }
     void tests_out(string& o, const vector<Cls*>& order, const std::map<T*, int>& arr_ids, int n) {
-        number(order, arr_ids, n);
+        if (!base.on) number(order, arr_ids, n);
         // (cast messages need the names)
         o += "[[noreturn,gnu::cold,gnu::noinline]] static void bad_cast(O*,int);\n";
         for (auto& [t, name] : tests) {
             string c;
             if (t == Object_) c = "o!=nullptr";
-            else if (t->k == 'L' && !t->c->iface) {
+            else if (t->k == 'L' && !t->c->iface && !base.on) {
                 auto [lo, hi] = ids[t->c];
                 // Only classes that are ever made count.
                 int a = 0, b = 0, count = 0;
-                for (int i = lo; i <= hi; ++i) if (by_id[i]->c->made) { if (!count++) a = i; b = i; }
+                for (int i = lo; i <= hi; ++i) if (by_id[i]->c->made || open) { if (!count++) a = i; b = i; }
                 c = !count ? "false" : a == b ? "o&&o->id==" + std::to_string(a) : "o&&unsigned(o->id-" + std::to_string(a) + ")<=" + std::to_string(b - a) + "u";
             } else {
                 vector<int> yes;
-                for (int i = 10; i < n; ++i) if (by_id[i] && (by_id[i]->k == 'A' || by_id[i]->c->made) && subtype(by_id[i], t)) yes.push_back(i);
+                for (int i = 10; i < n; ++i) if (by_id[i] && (by_id[i]->k == 'A' || by_id[i]->c->made || open) && subtype(by_id[i], t)) yes.push_back(i);
                 if (yes.empty()) c = "false";
                 else if (yes.size() == 1) c = "o&&o->id==" + std::to_string(yes[0]);
                 else if (yes.back() - yes[0] + 1 == int(yes.size())) c = "o&&unsigned(o->id-" + std::to_string(yes[0]) + ")<=" + std::to_string(yes.size() - 1) + "u";
@@ -548,6 +600,7 @@ struct Program : Code {
                     c = "o&&unsigned(o->id-" + std::to_string(yes[0]) + ")<" + std::to_string(tb.size()) + "u&&T_" + name + "[o->id-" + std::to_string(yes[0]) + "]";
                 }
             }
+            if (open && t != Object_) c = "(" + c + ")||(o&&o->id>=" + std::to_string(n) + "&&rt_is(o->id,ID_" + name + "))";
             o += "static inline bool is_" + name + "(O*o){return " + c + ";}\nstatic inline O* cast_" + name + "(O*o){if(o&&!is_" + name + "(o))[[unlikely]]bad_cast(o,ID_" + name + ");return o;}\n";
         }
     }
@@ -561,44 +614,64 @@ struct Program : Code {
         }
         return "?";
     }
+    static constexpr int width[] = {1, 1, 2, 2, 4, 8, 4, 8, 0};
+    int id_of(T* t, const std::map<T*, int>& arr_ids) {
+        if (t->k == 'A') { auto i = arr_ids.find(t); return i == arr_ids.end() ? 0 : i->second; }
+        auto i = ids.find(t->c);
+        return i == ids.end() ? 0 : i->second.first;
+    }
+    // All that an object of this type is, for tests with types that come later
+    string above_list(T* t, string& body) {
+        if (!open) return "";
+        string l;
+        for (int i = 10; i < int(by_id.size()); ++i) if (by_id[i] && by_id[i] != t && subtype(t, by_id[i])) l += std::to_string(i) + ",";
+        const string n = "AB_" + std::to_string(++uid);
+        body += "static const int " + n + "[]={" + l + "0};\n";
+        return "," + n;
+    }
+    string row_store, row_values, method_calls;  // (functions of a module are given by code)
+    string info_row(T* t, const std::map<T*, int>& arr_ids, string& body) {
+        auto arr_of = [&](T* q) { auto i = arr_ids.find(arr(q)); return i == arr_ids.end() ? 0 : i->second; };
+        string refs = "nullptr", store = "nullptr", values = "nullptr";
+        int elem = 0, w = 0, flags = 0, super = 0;
+        if (t->k == 'A') {
+            elem = prim(t->e) ? int(string("ZBSCIJFD").find(t->e->k)) + 1 : t->e->k == 'A' ? arr_ids.at(t->e) : ids[t->e->c].first;
+            w = prim(t->e) ? width[string("ZBSCIJFD").find(t->e->k)] : -2;
+            if (ref(t->e) && t->e != Object_) store = "is_" + tests.at(t->e);
+            super = ids[Object_->c].first, flags = 2;
+        } else {
+            Cls* c = t->c;
+            flags = c->iface ? 4 : 0;
+            if (c->mods & Abstract) flags |= 1;
+            if (c->c != "java_lang_ref_SoftReference" && sub(t, mk('L', need("java.lang.ref.Reference")))) flags |= 8;
+            if (c->d && c->d->kind == ClassDecl::Enum) flags |= 16;
+            if (c->sup) super = ids[c->sup->c].first;
+            if (enum_lits.contains(c)) body += "static O* EV_" + c->c + "(int){ci_" + c->c + "();return " + c->meths["values"][0]->c + "();}\n", values = "EV_" + c->c;
+            if (c->made) {
+                string l;
+                for (Cls* k = c; k; k = k->sup ? k->sup->c : nullptr) {
+                    if (k->inner) l += "__builtin_offsetof(" + k->cname() + ",o0),";
+                    for (Var* v : k->caps) if (ref(v->t)) l += "__builtin_offsetof(" + k->cname() + ",c_" + v->c + "),";
+                    for (Fld* f : k->field_list) if (!(f->mods & Static) && ref(field_t(f)) && !(f->name == "referent" && k->full == "java.lang.ref.Reference")) l += "__builtin_offsetof(" + k->cname() + "," + f->c + "),";
+                }
+                if (!l.empty()) body += "static const uint16_t RO_" + c->c + "[]={" + l + "0};\n", refs = "RO_" + c->c;
+                w = -1;
+            }
+        }
+        if (base.on) {
+            row_store = store == "nullptr" ? store : "(void*)" + store, row_values = values == "nullptr" ? values : "(void*)" + values;
+            store = values = "nullptr";
+        }
+        return "{\"" + java_name(t) + "\"," + std::to_string(arr_of(t)) + "," + std::to_string(elem) + "," + (w == -2 ? string("sizeof(O*)") : w < 0 ? "sizeof(" + t->c->cname() + ")" : std::to_string(w)) + "," + refs + ","
+             + store + "," + std::to_string(flags) + "," + std::to_string(super) + "," + values + above_list(t, body) + "}";
+    }
     void info_out(string& o, const vector<Cls*>& order, const std::map<T*, int>& arr_ids, int n) {
         string rows = "{\"?\"},", body;
         static const char* const ps[] = {"boolean", "byte", "short", "char", "int", "long", "float", "double", "void"};
         auto arr_of = [&](T* t) { auto i = arr_ids.find(arr(t)); return i == arr_ids.end() ? 0 : i->second; };
-        static const int width[] = {1, 1, 2, 2, 4, 8, 4, 8, 0};
         for (int i = 0; i < 9; ++i) rows += string("{\"") + ps[i] + "\"," + std::to_string(i < 8 ? arr_of(prim_t("ZBSCIJFD"[i])) : 0) + ",0," + std::to_string(width[i]) + ",nullptr,nullptr,1},";
-        for (int i = 10; i < n; ++i) {
-            T* t = by_id[i];
-            string refs = "nullptr", store = "nullptr", values = "nullptr";
-            int elem = 0, w = 0, flags = 0, super = 0;
-            if (t->k == 'A') {
-                elem = prim(t->e) ? int(string("ZBSCIJFD").find(t->e->k)) + 1 : t->e->k == 'A' ? arr_ids.at(t->e) : ids[t->e->c].first;
-                w = prim(t->e) ? width[string("ZBSCIJFD").find(t->e->k)] : -2;
-                if (ref(t->e) && t->e != Object_) store = "is_" + tests.at(t->e);
-                super = ids[Object_->c].first, flags = 2;
-            } else {
-                Cls* c = t->c;
-                flags = c->iface ? 4 : 0;
-                if (c->mods & Abstract) flags |= 1;
-                if (c->c != "java_lang_ref_SoftReference" && sub(t, mk('L', need("java.lang.ref.Reference")))) flags |= 8;
-                if (c->d && c->d->kind == ClassDecl::Enum) flags |= 16;
-                if (c->sup) super = ids[c->sup->c].first;
-                if (enum_lits.contains(c)) body += "static O* EV_" + c->c + "(int){ci_" + c->c + "();return " + c->meths["values"][0]->c + "();}\n", values = "EV_" + c->c;
-                if (c->made) {
-                    string l;
-                    for (Cls* k = c; k; k = k->sup ? k->sup->c : nullptr) {
-                        if (k->inner) l += "__builtin_offsetof(" + k->cname() + ",o0),";
-                        for (Var* v : k->caps) if (ref(v->t)) l += "__builtin_offsetof(" + k->cname() + ",c_" + v->c + "),";
-                        for (Fld* f : k->field_list) if (!(f->mods & Static) && ref(field_t(f)) && !(f->name == "referent" && k->full == "java.lang.ref.Reference")) l += "__builtin_offsetof(" + k->cname() + "," + f->c + "),";
-                    }
-                    if (!l.empty()) body += "static const uint16_t RO_" + c->c + "[]={" + l + "0};\n", refs = "RO_" + c->c;
-                    w = -1;
-                }
-            }
-            rows += "{\"" + java_name(t) + "\"," + std::to_string(arr_of(t)) + "," + std::to_string(elem) + "," + (w == -2 ? string("sizeof(O*)") : w < 0 ? "sizeof(" + t->c->cname() + ")" : std::to_string(w)) + "," + refs + ","
-                 + store + "," + std::to_string(flags) + "," + std::to_string(super) + "," + values + "},\n";
-        }
-        o += body + "const KI kinfo[]={" + rows + "};\n";
+        for (int i = 10; i < n; ++i) rows += info_row(by_id[i], arr_ids, body) + ",\n";
+        o += body + "const KI kinfo" + (open ? "0" : "") + "[]={" + rows + "};\n";
         o += "static bool is_kind(O*o,int id){switch(id){";
         for (auto& [t, name] : tests) o += "case ID_" + name + ":return is_" + name + "(o);";
         o += "default:for(int k=o?o->id:0;k;k=kinfo[k].super)if(k==id)return true;return false;}}\n";
@@ -631,6 +704,7 @@ struct Program : Code {
             for (size_t i = 0; i < m->ps.size(); ++i) as += ",a" + std::to_string(i);
             const string ret = m->ret->k == 'V' ? "" : "return ";
             o += "static inline " + cty(m->ret) + " V_" + m->c + "(O* o" + params(m, true) + "){nn(o);";
+            if (open) { open_dispatch(o, m, to, as); continue; }
             if (distinct.empty()) o += "throw_new(6,\"" + m->name + "\");}\n";
             else if (distinct.size() == 1) o += ret + (*distinct.begin())->c + "(o" + as + ");}\n";
             else if (distinct.size() == 2) {
@@ -646,6 +720,20 @@ struct Program : Code {
                 else table(o, m, to, as, ret);
             } else table(o, m, to, as, ret);
         }
+    }
+    // Classes may come later, and those nobody has made here may be made then: these are asked for by number.
+    std::unordered_map<Meth*, int> virt_no;
+    void open_dispatch(string& o, Meth* m, const vector<std::pair<int, Meth*>>& to, const string& as) {
+        const string ty = cty(m->ret) + "(*)(O*" + params(m, false) + ")", v = m->ret->k == 'V' ? "" : "auto r=";
+        if (!to.empty()) {
+            const int lo = to[0].first, hi = to.back().first;
+            string t;
+            size_t k = 0;
+            for (int i = lo; i <= hi; ++i) if (to[k].first == i) t += to[k++].second->c + ","; else t += "nullptr,";
+            o += "static " + cty(m->ret) + "(*const t[])(O*" + params(m, false) + ")={" + t + "};const unsigned i=unsigned(o->id-" + std::to_string(lo) + ");if(i<" + std::to_string(hi - lo + 1) + "u&&t[i])[[likely]]return t[i](o" + as + ");";
+        }
+        if (m->cls == Object_->c && !base.on && m->reached) o += "if(kinfo[o->id].flags==2)return " + m->c + "(o" + as + ");";
+        o += v + "((" + ty + ")rt_impl(o->id," + std::to_string(virt_no[m]) + ",\"" + m->name + "\"))(o" + as + ");rt_check();" + (v.empty() ? "" : "return r;") + "}\n";
     }
     void table(string& o, Meth* m, const vector<std::pair<int, Meth*>>& to, const string& as, const string& ret) {
         int lo = to[0].first, hi = to.back().first;

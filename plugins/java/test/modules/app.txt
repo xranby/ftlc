@@ -1,0 +1,8 @@
+Hi gamp, please 0 module greet.impl
+Good day, gamp 5 module greet.impl
+[Hi, Greeter] Optional.empty
+module app true module java.base java.base true false
+[greet.api, greet.hidden] truefalsetrue false
+greet.impl true [greet.api.Greeter with [greet.impl.Hi, greet.impl.Factory]] [greet.api, java.base]
+[greet.api.Greeter, java.lang.Runnable] true true
+rc=0

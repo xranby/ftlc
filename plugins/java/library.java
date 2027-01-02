@@ -1145,13 +1145,17 @@ public final class Class<T> implements java.io.Serializable {
     private static native long field0(int c, String n);
     private static native byte[] resource0(String n);
     long fieldOffset(String n) { long f = field0(num, n); if (f < 0) throw new InternalError(getName() + " has no field " + n); return f & 0xffffffffL; }
-    public static Class<?> forName(String n) throws ClassNotFoundException { int i = named0(n); if (i == 0) throw new ClassNotFoundException(n); return of0(i); }
+    private static native int load0(String n, String path);
+    // A class that is not in the program: it may be made now, if the program was compiled so that others can come later
+    static synchronized Class<?> load(String n, String path) throws ClassNotFoundException { int i = named0(n); if (i == 0) i = load0(n, path); if (i == 0) throw new ClassNotFoundException(n); return of0(i); }
+    public static Class<?> forName(String n) throws ClassNotFoundException { return load(n, null); }
     public static Class<?> forName(String n, boolean init, ClassLoader l) throws ClassNotFoundException { return forName(n); }
     public String descriptorString() { String n = getName(); return isArray() ? n.replace('.', '/') : !isPrimitive() ? "L" + n.replace('.', '/') + ";" : switch (n) { case "boolean" -> "Z"; case "long" -> "J"; default -> String.valueOf(Character.toUpperCase(n.charAt(0))); }; }
     private int find(String n, Class<?>[] ps) throws NoSuchMethodException {
         StringBuilder b = new StringBuilder();
         if (ps != null) for (Class<?> p : ps) b.append(p.descriptorString());
         int k = method0(num, n, b.toString());
+        if (k < 0 && !isArray() && !isPrimitive() && load0(getName(), null) != 0) k = method0(num, n, b.toString());
         if (k < 0) throw new NoSuchMethodException(getName() + "." + n + "(" + b + ")");
         return k;
     }
@@ -1179,7 +1183,7 @@ public final class Class<T> implements java.io.Serializable {
     public ClassLoader getClassLoader() { return ClassLoader.getSystemClassLoader(); }
     public Class<?> getEnclosingClass() { String n = getName(); int i = n.lastIndexOf('$'); try { return i < 0 ? null : forName(n.substring(0, i)); } catch (ClassNotFoundException e) { return null; } }
     public java.security.ProtectionDomain getProtectionDomain() { return null; }
-    public Module getModule() { return Module.unnamed; }
+    public Module getModule() { return Module.of(this); }
     public Package getPackage() { return new Package(getPackageName()); }
     private String path(String n) { return n.startsWith("/") ? n.substring(1) : isArray() || getPackageName().isEmpty() ? n : getPackageName().replace('.', '/') + "/" + n; }
     static byte[] bytes(String n) { return resource0(n); }
@@ -1852,6 +1856,31 @@ public abstract class Reader implements Closeable {
     public long transferTo(Writer w) throws IOException { long k = 0; for (int c; (c = read()) >= 0; k++) w.write(c); return k; }
     public String readAllAsString() throws IOException { StringBuilder b = new StringBuilder(); for (int c; (c = read()) >= 0; ) b.append((char) c); return b.toString(); }
     public abstract void close() throws IOException;
+    public static Reader of(CharSequence text) {
+        java.util.Objects.requireNonNull(text);
+        return new Reader() {
+            private int next, mark;
+            private boolean closed;
+            private void open() throws IOException { if (closed) throw new IOException("Stream closed"); }
+            public int read() throws IOException { open(); return next < text.length() ? text.charAt(next++) : -1; }
+            public int read(char[] b, int off, int n) throws IOException {
+                open();
+                java.util.Objects.checkFromIndexSize(off, n, b.length);
+                if (n == 0) return 0;
+                if (next >= text.length()) return -1;
+                int k = Math.min(n, text.length() - next);
+                for (int i = 0; i < k; i++) b[off + i] = text.charAt(next + i);
+                next += k;
+                return k;
+            }
+            public long skip(long n) throws IOException { open(); if (next >= text.length()) return 0; long k = Math.max(-next, Math.min(text.length() - next, n)); next += (int) k; return k; }
+            public boolean ready() throws IOException { open(); return true; }
+            public boolean markSupported() { return true; }
+            public void mark(int limit) throws IOException { if (limit < 0) throw new IllegalArgumentException("Read-ahead limit < 0"); open(); mark = next; }
+            public void reset() throws IOException { open(); next = mark; }
+            public void close() { closed = true; }
+        };
+    }
 }
 //// jdk/internal/access/JavaLangAccess
 package jdk.internal.access;
@@ -2438,14 +2467,154 @@ public class AtomicReferenceFieldUpdater<T, V> {
 }
 //// java/lang/Module
 package java.lang;
+import java.lang.module.ModuleDescriptor;
+import java.util.*;
 public final class Module {
-    static final Module unnamed = new Module();
-    public boolean isNamed() { return false; }
-    public String getName() { return null; }
-    public void addReads(Module m) {}
-    public boolean isExported(String p, Module m) { return true; }
-    public boolean isOpen(String p, Module m) { return true; }
-    public java.io.InputStream getResourceAsStream(String n) { byte[] b = Class.bytes(n); return b == null ? null : new java.io.ByteArrayInputStream(b); }
+    static final Module unnamed = new Module(null), base = new Module(ModuleDescriptor.named("java.base"));
+    static final LinkedHashMap<String, Module> all = new LinkedHashMap<>();
+    private static final HashMap<String, Module> byPackage = new HashMap<>();
+    static {
+        all.put("java.base", base);
+        byte[] b = Class.bytes("META-INF/ftlc/modules");
+        if (b != null) for (ModuleDescriptor d : ModuleDescriptor.parse(new String(b))) { Module m = new Module(d); all.put(d.name(), m); for (String p : d.packages()) byPackage.put(p, m); }
+        for (Module m : List.copyOf(all.values())) if (m.descriptor != null) for (ModuleDescriptor.Requires r : m.descriptor.requires()) if (!all.containsKey(r.name()) && !r.modifiers().contains(ModuleDescriptor.Requires.Modifier.STATIC)) all.put(r.name(), new Module(ModuleDescriptor.named(r.name())));
+    }
+    private final ModuleDescriptor descriptor;
+    private Module(ModuleDescriptor d) { descriptor = d; }
+    static Module of(Class<?> c) {
+        while (c.isArray()) c = c.getComponentType();
+        String p = c.getPackageName();
+        Module m = byPackage.get(p);
+        return m != null ? m : c.isPrimitive() || p.startsWith("java.") || p.startsWith("jdk.") || p.startsWith("sun.") ? base : unnamed;
+    }
+    public boolean isNamed() { return descriptor != null; }
+    public String getName() { return descriptor == null ? null : descriptor.name(); }
+    public ModuleDescriptor getDescriptor() { return descriptor; }
+    public ModuleLayer getLayer() { return descriptor == null ? null : ModuleLayer.boot(); }
+    public ClassLoader getClassLoader() { return this == base ? null : ClassLoader.getSystemClassLoader(); }
+    public Set<String> getPackages() { return descriptor == null ? Set.of() : descriptor.packages(); }
+    public Module addReads(Module m) { return this; }
+    public Module addExports(String p, Module m) { return this; }
+    public Module addOpens(String p, Module m) { return this; }
+    public Module addUses(Class<?> c) { return this; }
+    public boolean canRead(Module m) {
+        if (descriptor == null || m == this || m == base) return true;
+        return m.isNamed() && reads(descriptor, m.getName(), true, 0);
+    }
+    private static boolean reads(ModuleDescriptor d, String n, boolean direct, int depth) {
+        for (ModuleDescriptor.Requires r : d.requires()) {
+            if (!direct && !r.modifiers().contains(ModuleDescriptor.Requires.Modifier.TRANSITIVE)) continue;
+            if (r.name().equals(n)) return true;
+            Module m = all.get(r.name());
+            if (m != null && m.descriptor != null && depth < 20 && reads(m.descriptor, n, false, depth + 1)) return true;
+        }
+        return false;
+    }
+    public boolean canUse(Class<?> c) { return descriptor == null || descriptor.uses().contains(c.getName()); }
+    private boolean given(Set<? extends ModuleDescriptor.Gives> s, String p, Module m) { for (ModuleDescriptor.Gives g : s) if (g.source().equals(p)) return !g.isQualified() || (m != null && g.targets().contains(m.getName())); return false; }
+    private boolean own(String p, Module m) { return descriptor == null || m == this || this == base && p.startsWith("java."); }
+    public boolean isExported(String p) { return own(p, null) || descriptor.isOpen() || given(descriptor.exports(), p, null) || given(descriptor.opens(), p, null); }
+    public boolean isExported(String p, Module m) { return own(p, m) || descriptor.isOpen() || given(descriptor.exports(), p, m) || given(descriptor.opens(), p, m); }
+    public boolean isOpen(String p) { return descriptor == null || descriptor.isOpen() || given(descriptor.opens(), p, null); }
+    public boolean isOpen(String p, Module m) { return descriptor == null || m == this || descriptor.isOpen() || given(descriptor.opens(), p, m); }
+    public java.io.InputStream getResourceAsStream(String n) { byte[] b = Class.bytes(n.startsWith("/") ? n.substring(1) : n); return b == null ? null : new java.io.ByteArrayInputStream(b); }
+    public String toString() { return descriptor == null ? "unnamed module @" + Integer.toHexString(hashCode()) : "module " + getName(); }
+}
+//// java/lang/ModuleLayer
+package java.lang;
+import java.util.*;
+public final class ModuleLayer {
+    private static final ModuleLayer boot = new ModuleLayer();
+    private ModuleLayer() {}
+    public static ModuleLayer boot() { return boot; }
+    public static ModuleLayer empty() { return boot; }
+    public Set<Module> modules() { return new LinkedHashSet<>(Module.all.values()); }
+    public Optional<Module> findModule(String n) { return Optional.ofNullable(Module.all.get(n)); }
+    public List<ModuleLayer> parents() { return List.of(); }
+    public String toString() { StringBuilder b = new StringBuilder(); for (String n : Module.all.keySet()) b.append(b.isEmpty() ? "" : ", ").append(n); return b.toString(); }
+}
+//// java/lang/module/ModuleDescriptor
+package java.lang.module;
+import java.util.*;
+import java.util.stream.Collectors;
+public final class ModuleDescriptor implements Comparable<ModuleDescriptor> {
+    public enum Modifier { OPEN, AUTOMATIC, SYNTHETIC, MANDATED }
+    public static abstract class Gives {  // what exports and opens have in common
+        final String source; final Set<String> targets;
+        Gives(String s, Set<String> t) { source = s; targets = t; }
+        public boolean isQualified() { return !targets.isEmpty(); }
+        public String source() { return source; }
+        public Set<String> targets() { return targets; }
+        public String toString() { return targets.isEmpty() ? source : source + " to " + targets; }
+        public int hashCode() { return source.hashCode() * 43 + targets.hashCode(); }
+        public boolean equals(Object o) { return o != null && o.getClass() == getClass() && ((Gives) o).source.equals(source) && ((Gives) o).targets.equals(targets); }
+    }
+    public static final class Exports extends Gives { Exports(String s, Set<String> t) { super(s, t); } }
+    public static final class Opens extends Gives { Opens(String s, Set<String> t) { super(s, t); } }
+    public static final class Requires implements Comparable<Requires> {
+        public enum Modifier { TRANSITIVE, STATIC, SYNTHETIC, MANDATED }
+        private final Set<Modifier> modifiers; private final String name;
+        Requires(Set<Modifier> m, String n) { modifiers = m; name = n; }
+        public Set<Modifier> modifiers() { return modifiers; }
+        public String name() { return name; }
+        public int compareTo(Requires r) { return name.compareTo(r.name); }
+        public String toString() { String w = modifiers.stream().map(m -> m.toString().toLowerCase()).collect(Collectors.joining(" ")); return w.isEmpty() ? name : w + " " + name; }
+        public int hashCode() { return name.hashCode() * 43 + modifiers.hashCode(); }
+        public boolean equals(Object o) { return o instanceof Requires r && r.name.equals(name) && r.modifiers.equals(modifiers); }
+    }
+    public static final class Provides implements Comparable<Provides> {
+        private final String service; private final List<String> providers;
+        Provides(String s, List<String> p) { service = s; providers = p; }
+        public String service() { return service; }
+        public List<String> providers() { return providers; }
+        public int compareTo(Provides p) { return service.compareTo(p.service); }
+        public String toString() { return service + " with " + providers; }
+        public int hashCode() { return service.hashCode() * 43 + providers.hashCode(); }
+        public boolean equals(Object o) { return o instanceof Provides p && p.service.equals(service) && p.providers.equals(providers); }
+    }
+    private final String name;
+    private String version;
+    private boolean open;
+    private final Set<String> packages = new TreeSet<>(), uses = new TreeSet<>();
+    private final Set<Requires> requires = new TreeSet<>();
+    private final Set<Exports> exports = new LinkedHashSet<>();
+    private final Set<Opens> opens = new LinkedHashSet<>();
+    private final Set<Provides> provides = new TreeSet<>();
+    private ModuleDescriptor(String n) { name = n; }
+    public static ModuleDescriptor named(String n) { return new ModuleDescriptor(n); }
+    public static List<ModuleDescriptor> parse(String text) {  // as the compiler writes it
+        List<ModuleDescriptor> all = new ArrayList<>();
+        ModuleDescriptor d = null;
+        for (String l : text.split("\n")) {
+            String[] w = l.split(" ");
+            List<String> more = w.length > 2 ? List.of(w).subList(2, w.length) : List.of();
+            switch (w[0]) {
+                case "module" -> { all.add(d = new ModuleDescriptor(w[1])); d.version = w[2].equals("-") ? null : w[2]; d.open = w[3].equals("open"); }
+                case "packages" -> d.packages.addAll(List.of(w).subList(1, w.length));
+                case "uses" -> d.uses.addAll(List.of(w).subList(1, w.length));
+                case "requires" -> { Set<Requires.Modifier> m = new LinkedHashSet<>(); for (String s : more) m.add(Requires.Modifier.valueOf(s.toUpperCase())); d.requires.add(new Requires(m, w[1])); }
+                case "exports" -> d.exports.add(new Exports(w[1], new TreeSet<>(more)));
+                case "opens" -> d.opens.add(new Opens(w[1], new TreeSet<>(more)));
+                case "provides" -> d.provides.add(new Provides(w[1], more));
+                default -> {}
+            }
+        }
+        return all;
+    }
+    public String name() { return name; }
+    public Set<Modifier> modifiers() { return open ? Set.of(Modifier.OPEN) : Set.of(); }
+    public boolean isOpen() { return open; }
+    public boolean isAutomatic() { return false; }
+    public Set<Requires> requires() { return requires; }
+    public Set<Exports> exports() { return exports; }
+    public Set<Opens> opens() { return opens; }
+    public Set<String> uses() { return uses; }
+    public Set<Provides> provides() { return provides; }
+    public Set<String> packages() { return packages; }
+    public Optional<String> rawVersion() { return Optional.ofNullable(version); }
+    public String toNameAndVersion() { return version == null ? name : name + "@" + version; }
+    public int compareTo(ModuleDescriptor d) { return name.compareTo(d.name); }
+    public String toString() { return "module { name: " + toNameAndVersion() + ", " + requires + (uses.isEmpty() ? "" : ", uses: " + uses) + (exports.isEmpty() ? "" : ", exports: " + exports) + (opens.isEmpty() ? "" : ", opens: " + opens) + (provides.isEmpty() ? "" : ", provides: " + provides) + " }"; }
 }
 //// java/lang/ClassLoader
 package java.lang;
@@ -2462,6 +2631,22 @@ public class ClassLoader {
     public static java.io.InputStream getSystemResourceAsStream(String n) { return system.getResourceAsStream(n); }
     public static byte[] bytesOf(String n) { return Class.bytes(n); }
 }
+//// java/net/URLClassLoader
+package java.net;
+public class URLClassLoader extends ClassLoader implements java.io.Closeable {
+    private URL[] urls;
+    public URLClassLoader(URL[] urls) { this.urls = urls.clone(); }
+    public URLClassLoader(URL[] urls, ClassLoader parent) { this(urls); }
+    public static URLClassLoader newInstance(URL[] urls) { return new URLClassLoader(urls); }
+    public URL[] getURLs() { return urls.clone(); }
+    protected void addURL(URL u) { urls = java.util.Arrays.copyOf(urls, urls.length + 1); urls[urls.length - 1] = u; }
+    public Class<?> loadClass(String n) throws ClassNotFoundException {
+        StringBuilder b = new StringBuilder();
+        for (URL u : urls) b.append(b.isEmpty() ? "" : ":").append(u.getPath());
+        return AotReflect.load(n, b.toString());
+    }
+    public void close() {}
+}
 //// java/lang/AotReflect
 package java.lang;
 public final class AotReflect {
@@ -2470,6 +2655,7 @@ public final class AotReflect {
     public static Class<?>[] classes(String d) { return Class.classes(d); }
     public static Object call(int k, Object o, long[] p, Object[] r) { return Class.call0(k, o, p, r); }
     public static Object make(Class<?> c) { return c.make(); }
+    public static Class<?> load(String n, String path) throws ClassNotFoundException { return Class.load(n, path); }
 }
 //// java/lang/reflect/Executable
 package java.lang.reflect;
@@ -2530,33 +2716,78 @@ public class Modifier {
 package java.net;
 import java.io.*;
 public final class URL {
-    private final String protocol, path;
+    private String protocol, host = "", authority, path = "", query, ref;
+    private int port = -1;
     public URL(String protocol, String path) { this.protocol = protocol; this.path = path; }
-    public URL(String s) throws MalformedURLException {
-        int i = s.indexOf(':');
-        if (i < 2) throw new MalformedURLException("no protocol: " + s);
-        protocol = s.substring(0, i);
-        if (!java.util.List.of("file", "resource", "http", "https", "jar", "ftp").contains(protocol)) throw new MalformedURLException("unknown protocol: " + protocol);
-        path = s.substring(i + 1);
+    public URL(String protocol, String host, int port, String file) throws MalformedURLException { this(protocol + "://" + host + (port < 0 ? "" : ":" + port) + file); }
+    public URL(String protocol, String host, String file) throws MalformedURLException { this(protocol, host, -1, file); }
+    public URL(String s) throws MalformedURLException { this((URL) null, s); }
+    public URL(URL base, String s) throws MalformedURLException {  // as URLStreamHandler.parseURL
+        s = s.trim();
+        int colon = s.indexOf(':'), slash = s.indexOf('/');
+        String p = colon > 0 && (slash < 0 || colon < slash) && s.charAt(0) != '#' ? s.substring(0, colon) : null;
+        if (p != null && !(Character.isLetter(p.charAt(0)) && p.chars().allMatch(c -> Character.isLetterOrDigit(c) || c == '.' || c == '+' || c == '-'))) p = null;
+        if (p != null) { s = s.substring(colon + 1); p = p.toLowerCase(); if (base != null && (!p.equals(base.protocol) || s.startsWith("/"))) base = null; }
+        protocol = p != null ? p : base != null ? base.protocol : null;
+        if (protocol == null) throw new MalformedURLException("no protocol: " + s);
+        if (!java.util.List.of("file", "resource", "http", "https", "jar", "ftp", "mailto").contains(protocol)) throw new MalformedURLException("unknown protocol: " + protocol);
+        int hash = s.indexOf('#');
+        if (base != null && s.isEmpty()) ref = base.ref;
+        if (hash >= 0) { ref = s.substring(hash + 1); s = s.substring(0, hash); }
+        boolean only = false;
+        if (base != null) { authority = base.authority; host = base.host; port = base.port; path = base.path; if (s.isEmpty()) query = base.query; }
+        int q = s.indexOf('?');
+        if (q >= 0) { query = s.substring(q + 1); only = q == 0; s = s.substring(0, q); }
+        if (s.startsWith("//") && !s.startsWith("////")) {
+            int e = s.indexOf('/', 2);
+            authority = e < 0 ? s.substring(2) : s.substring(2, e);
+            s = e < 0 ? "" : s.substring(e);
+            path = "";
+            host = authority.substring(authority.lastIndexOf('@') + 1);
+            port = -1;
+            int c = host.lastIndexOf(':');
+            if (c >= 0 && c > host.indexOf(']')) {
+                try { if (c + 1 < host.length()) port = Integer.parseInt(host.substring(c + 1)); } catch (NumberFormatException x) { throw new MalformedURLException("For input string: \"" + host.substring(c + 1) + "\""); }
+                host = host.substring(0, c);
+            }
+        }
+        if (!s.isEmpty()) {
+            if (s.startsWith("/")) path = s;
+            else if (!path.isEmpty()) path = path.substring(0, path.lastIndexOf('/') + 1) + s;
+            else { path = (authority != null ? "/" : "") + s; return; }
+        } else if (only) path = path.substring(0, Math.max(0, path.lastIndexOf('/')) ) + "/";
+        for (int i; (i = path.indexOf("/./")) >= 0; ) path = path.substring(0, i) + path.substring(i + 2);
+        for (int i = 0; (i = path.indexOf("/../", i)) >= 0; ) {
+            int from = i > 0 ? path.lastIndexOf('/', i - 1) : -1;
+            if (from >= 0 && !path.startsWith("/../", from)) { path = path.substring(0, from) + path.substring(i + 3); i = 0; } else i += 3;
+        }
+        while (path.endsWith("/..")) { int i = path.length() - 3, from = path.lastIndexOf('/', i - 1); if (from < 0) break; path = path.substring(0, from + 1); }
+        if (path.startsWith("./") && path.length() > 2) path = path.substring(2);
+        if (path.endsWith("/.")) path = path.substring(0, path.length() - 1);
     }
-    public URL(URL base, String s) throws MalformedURLException { this(s.indexOf(':') > 1 || base == null ? s : s.startsWith("/") ? base.protocol + ":" + s : base.protocol + ":" + base.path.substring(0, base.path.lastIndexOf('/') + 1) + s); }
     public static URL of(URI u, Object handler) throws MalformedURLException { return new URL(u.toString()); }
     public String getProtocol() { return protocol; }
     public String getPath() { return path; }
-    public String getFile() { return path; }
-    public String getHost() { return ""; }
-    public String getQuery() { return null; }
+    public String getFile() { return query == null ? path : path + "?" + query; }
+    public String getHost() { return host; }
+    public int getPort() { return port; }
+    public int getDefaultPort() { return protocol.equals("http") ? 80 : protocol.equals("https") ? 443 : protocol.equals("ftp") ? 21 : -1; }
+    public String getAuthority() { return authority; }
+    public String getUserInfo() { int i = authority == null ? -1 : authority.lastIndexOf('@'); return i < 0 ? null : authority.substring(0, i); }
+    public String getQuery() { return query; }
+    public String getRef() { return ref; }
+    public boolean sameFile(URL u) { return protocol.equals(u.protocol) && host.equalsIgnoreCase(u.host) && getFile().equals(u.getFile()) && (port < 0 ? getDefaultPort() : port) == (u.port < 0 ? u.getDefaultPort() : u.port); }
     public InputStream openStream() throws IOException {
-        if (protocol.equals("file")) return new FileInputStream(path.startsWith("//") ? path.substring(path.indexOf('/', 2)) : path);
+        if (protocol.equals("file")) return new FileInputStream(path);
         byte[] b = protocol.equals("resource") ? ClassLoader.bytesOf(path) : null;
         if (b == null) throw new FileNotFoundException(toString());
         return new ByteArrayInputStream(b);
     }
     public URLConnection openConnection() throws IOException { return new URLConnection(this); }
-    public String toExternalForm() { return protocol + ":" + path; }
+    public String toExternalForm() { return protocol + ":" + (authority != null && !authority.isEmpty() ? "//" + authority : "") + getFile() + (ref == null ? "" : "#" + ref); }
     public String toString() { return toExternalForm(); }
     public URI toURI() throws URISyntaxException { return new URI(toString()); }
-    public boolean equals(Object o) { return o instanceof URL u && u.toString().equals(toString()); }
+    public boolean equals(Object o) { return o instanceof URL u && sameFile(u) && java.util.Objects.equals(ref, u.ref); }
     public int hashCode() { return toString().hashCode(); }
 }
 //// java/net/URLConnection
@@ -3331,13 +3562,56 @@ public final class Linker {
 }
 //// java/util/ServiceLoader
 package java.util;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 public final class ServiceLoader<S> implements Iterable<S> {
-    public static <T> ServiceLoader<T> load(Class<T> c) { return new ServiceLoader<>(); }
-    public static <T> ServiceLoader<T> load(Class<T> c, ClassLoader l) { return new ServiceLoader<>(); }
-    public static <T> ServiceLoader<T> loadInstalled(Class<T> c) { return new ServiceLoader<>(); }
-    public static <T> ServiceLoader<T> load(Module m, Class<T> c) { return new ServiceLoader<>(); }
-    public Iterator<S> iterator() { return Collections.emptyIterator(); }
-    public Optional<S> findFirst() { return Optional.empty(); }
+    public interface Provider<S> extends Supplier<S> { Class<? extends S> type(); S get(); }
+    private final Class<S> service;
+    private ArrayList<Provider<S>> providers;
+    private final ArrayList<S> made = new ArrayList<>();
+    private ServiceLoader(Class<S> c) { service = Objects.requireNonNull(c, "Service interface cannot be null"); }
+    public static <T> ServiceLoader<T> load(Class<T> c) { return new ServiceLoader<>(c); }
+    public static <T> ServiceLoader<T> load(Class<T> c, ClassLoader l) { return new ServiceLoader<>(c); }
+    public static <T> ServiceLoader<T> loadInstalled(Class<T> c) { return new ServiceLoader<>(c); }
+    public static <T> ServiceLoader<T> load(Module m, Class<T> c) { return new ServiceLoader<>(c); }
+    public static <T> ServiceLoader<T> load(ModuleLayer l, Class<T> c) { return new ServiceLoader<>(c); }
+    private static final class Named<S> implements Provider<S> {
+        final Class<S> service; final String name;
+        Named(Class<S> s, String n) { service = s; name = n; }
+        private ServiceConfigurationError bad(String what, Throwable t) { return new ServiceConfigurationError(service.getName() + ": Provider " + name + " " + what, t); }
+        private java.lang.reflect.Method method() { try { java.lang.reflect.Method m = Class.forName(name).getMethod("provider"); return (m.getModifiers() & 8) != 0 ? m : null; } catch (ClassNotFoundException | NoSuchMethodException e) { return null; } }
+        public Class<? extends S> type() { if (method() != null) return service; try { return (Class<? extends S>) Class.forName(name); } catch (ClassNotFoundException e) { throw bad("not found", null); } }
+        public S get() {
+            Class<?> c;
+            try { c = Class.forName(name); } catch (ClassNotFoundException e) { throw bad("not found", null); }
+            try {
+                java.lang.reflect.Method m = method();
+                return service.cast(m != null ? m.invoke(null) : c.getConstructor().newInstance());
+            } catch (java.lang.reflect.InvocationTargetException e) { throw bad("could not be instantiated", e.getCause()); }
+            catch (ClassCastException e) { throw bad("not a subtype", null); }
+            catch (ReflectiveOperationException e) { throw bad("Unable to get public no-arg constructor", e); }
+        }
+    }
+    private ArrayList<Provider<S>> all() {
+        if (providers == null) {
+            providers = new ArrayList<>();
+            byte[] b = ClassLoader.bytesOf("META-INF/ftlc/services/" + service.getName().replace('$', '.'));
+            if (b == null) b = ClassLoader.bytesOf("META-INF/ftlc/services/" + service.getName());
+            if (b != null) for (String n : new String(b).split("\n")) if (!n.isEmpty()) providers.add(new Named<>(service, n));
+        }
+        return providers;
+    }
+    public Iterator<S> iterator() {
+        return new Iterator<S>() {
+            private int at;
+            public boolean hasNext() { return at < all().size(); }
+            public S next() { if (!hasNext()) throw new NoSuchElementException(); if (at == made.size()) made.add(all().get(at).get()); return made.get(at++); }
+        };
+    }
+    public Stream<Provider<S>> stream() { return all().stream(); }
+    public Optional<S> findFirst() { Iterator<S> i = iterator(); return i.hasNext() ? Optional.of(i.next()) : Optional.empty(); }
+    public void reload() { made.clear(); }
+    public String toString() { return "java.util.ServiceLoader[" + service.getName() + "]"; }
 }
 //// java/util/ResourceBundle
 package java.util;
@@ -3642,8 +3916,31 @@ public final class Charset implements Comparable<Charset> {
     public java.nio.ByteBuffer encode(String s) { return java.nio.ByteBuffer.wrap(s.getBytes(this)); }
     public String name() { return name; }
     public String displayName() { return name; }
+    public boolean canEncode() { return true; }
+    public CharsetEncoder newEncoder() { return new CharsetEncoder(this, kind == 1 ? 256 : kind == 2 ? 128 : 65536); }
     public int compareTo(Charset c) { return name.compareTo(c.name); }
     public String toString() { return name; }
+}
+//// java/nio/charset/CharsetEncoder
+package java.nio.charset;
+public class CharsetEncoder {
+    private final Charset charset;
+    private final int limit;
+    CharsetEncoder(Charset c, int limit) { charset = c; this.limit = limit; }
+    public final Charset charset() { return charset; }
+    public boolean canEncode(char c) { return c < limit && !Character.isSurrogate(c); }
+    public boolean canEncode(CharSequence s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= limit) return false;
+            if (Character.isSurrogate(c) && !(Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(++i)))) return false;
+        }
+        return true;
+    }
+    public final float maxBytesPerChar() { return limit < 65536 ? 1 : charset.isUtf8() ? 3 : 4; }
+    public final float averageBytesPerChar() { return limit < 65536 ? 1 : charset.isUtf8() ? 1.1f : 2; }
+    public final java.nio.ByteBuffer encode(java.nio.CharBuffer b) { return charset.encode(b.toString()); }
+    public final CharsetEncoder reset() { return this; }
 }
 //// java/nio/charset/StandardCharsets
 package java.nio.charset;
@@ -3844,3 +4141,169 @@ public class UTF_8 { public static final java.nio.charset.Charset INSTANCE = jav
 //// sun/nio/cs/US_ASCII
 package sun.nio.cs;
 public class US_ASCII { public static final java.nio.charset.Charset INSTANCE = java.nio.charset.StandardCharsets.US_ASCII; }
+//// java/util/logging/Level
+package java.util.logging;
+public class Level implements java.io.Serializable {
+    public static final Level OFF = new Level("OFF", Integer.MAX_VALUE), SEVERE = new Level("SEVERE", 1000), WARNING = new Level("WARNING", 900), INFO = new Level("INFO", 800),
+        CONFIG = new Level("CONFIG", 700), FINE = new Level("FINE", 500), FINER = new Level("FINER", 400), FINEST = new Level("FINEST", 300), ALL = new Level("ALL", Integer.MIN_VALUE);
+    private final String name;
+    private final int value;
+    protected Level(String name, int value) { this.name = name; this.value = value; }
+    public String getName() { return name; }
+    public String getLocalizedName() { return name; }
+    public final int intValue() { return value; }
+    public final String toString() { return name; }
+    public static Level parse(String s) { for (Level l : new Level[] {OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL}) if (l.name.equals(s) || String.valueOf(l.value).equals(s)) return l; throw new IllegalArgumentException("Bad level \"" + s + "\""); }
+    public boolean equals(Object o) { return o instanceof Level l && l.value == value; }
+    public int hashCode() { return value; }
+}
+//// java/util/logging/LogRecord
+package java.util.logging;
+public class LogRecord implements java.io.Serializable {
+    private Level level;
+    private String message, logger, sourceClass, sourceMethod;
+    private Object[] parameters;
+    private Throwable thrown;
+    private long millis = System.currentTimeMillis();
+    public LogRecord(Level level, String message) { this.level = java.util.Objects.requireNonNull(level); this.message = message; }
+    public Level getLevel() { return level; }
+    public void setLevel(Level l) { level = l; }
+    public String getMessage() { return message; }
+    public void setMessage(String m) { message = m; }
+    public String getLoggerName() { return logger; }
+    public void setLoggerName(String n) { logger = n; }
+    public Object[] getParameters() { return parameters; }
+    public void setParameters(Object[] p) { parameters = p; }
+    public Throwable getThrown() { return thrown; }
+    public void setThrown(Throwable t) { thrown = t; }
+    public long getMillis() { return millis; }
+    public void setMillis(long m) { millis = m; }
+    public String getSourceClassName() { return sourceClass; }
+    public void setSourceClassName(String n) { sourceClass = n; }
+    public String getSourceMethodName() { return sourceMethod; }
+    public void setSourceMethodName(String n) { sourceMethod = n; }
+}
+//// java/util/logging/Filter
+package java.util.logging;
+public interface Filter { boolean isLoggable(LogRecord r); }
+//// java/util/logging/Formatter
+package java.util.logging;
+public abstract class Formatter {
+    public abstract String format(LogRecord r);
+    public String formatMessage(LogRecord r) {
+        String m = r.getMessage();
+        Object[] p = r.getParameters();
+        if (m != null && p != null) for (int i = 0; i < p.length; i++) m = m.replace("{" + i + "}", String.valueOf(p[i]));
+        return m;
+    }
+}
+//// java/util/logging/SimpleFormatter
+package java.util.logging;
+public class SimpleFormatter extends Formatter {
+    public String format(LogRecord r) { return (r.getLoggerName() == null ? "" : r.getLoggerName() + "\n") + r.getLevel() + ": " + formatMessage(r) + "\n" + (r.getThrown() == null ? "" : r.getThrown() + "\n"); }
+}
+//// java/util/logging/Handler
+package java.util.logging;
+public abstract class Handler {
+    private Level level = Level.ALL;
+    private Formatter formatter;
+    private Filter filter;
+    public abstract void publish(LogRecord r);
+    public abstract void flush();
+    public abstract void close() throws SecurityException;
+    public Level getLevel() { return level; }
+    public void setLevel(Level l) { level = java.util.Objects.requireNonNull(l); }
+    public Formatter getFormatter() { return formatter; }
+    public void setFormatter(Formatter f) { formatter = f; }
+    public Filter getFilter() { return filter; }
+    public void setFilter(Filter f) { filter = f; }
+    public boolean isLoggable(LogRecord r) { return r != null && r.getLevel().intValue() >= level.intValue() && level != Level.OFF && (filter == null || filter.isLoggable(r)); }
+}
+//// java/util/logging/ConsoleHandler
+package java.util.logging;
+public class ConsoleHandler extends Handler {
+    public ConsoleHandler() { setLevel(Level.INFO); setFormatter(new SimpleFormatter()); }
+    public void publish(LogRecord r) { if (isLoggable(r)) System.err.print(getFormatter().format(r)); }
+    public void flush() { System.err.flush(); }
+    public void close() { flush(); }
+}
+//// java/util/logging/Logger
+package java.util.logging;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.function.Supplier;
+public class Logger {
+    public static final String GLOBAL_LOGGER_NAME = "global";
+    private static final HashMap<String, Logger> all = new HashMap<>();
+    private static final Logger root = new Logger("", null);
+    static { root.level = Level.INFO; root.handlers.add(new ConsoleHandler()); all.put("", root); }
+    private final String name;
+    private Level level;
+    private Logger parent;
+    private Filter filter;
+    private boolean useParent = true;
+    private final ArrayList<Handler> handlers = new ArrayList<>();
+    protected Logger(String name, String bundle) { this.name = name; }
+    public static synchronized Logger getLogger(String name) {
+        Logger l = all.get(name);
+        if (l == null) {
+            int dot = name.lastIndexOf('.');
+            l = new Logger(name, null);
+            Logger up = root;
+            for (; dot > 0; dot = name.lastIndexOf('.', dot - 1)) if (all.get(name.substring(0, dot)) instanceof Logger p) { up = p; break; }
+            l.parent = up;
+            for (Logger k : all.values()) if (k.parent == up && k.name.startsWith(name + ".")) k.parent = l;
+            all.put(name, l);
+        }
+        return l;
+    }
+    public static Logger getLogger(String name, String bundle) { return getLogger(name); }
+    public static Logger getAnonymousLogger() { Logger l = new Logger(null, null); l.parent = root; return l; }
+    public static Logger getGlobal() { return getLogger(GLOBAL_LOGGER_NAME); }
+    public String getName() { return name; }
+    public Level getLevel() { return level; }
+    public void setLevel(Level l) { level = l; }
+    public Logger getParent() { return parent; }
+    public void setParent(Logger p) { parent = p; }
+    public Filter getFilter() { return filter; }
+    public void setFilter(Filter f) { filter = f; }
+    public boolean getUseParentHandlers() { return useParent; }
+    public void setUseParentHandlers(boolean b) { useParent = b; }
+    public void addHandler(Handler h) { handlers.add(java.util.Objects.requireNonNull(h)); }
+    public void removeHandler(Handler h) { handlers.remove(h); }
+    public Handler[] getHandlers() { return handlers.toArray(new Handler[0]); }
+    public boolean isLoggable(Level l) {
+        Logger k = this;
+        while (k.level == null && k.parent != null) k = k.parent;
+        return k.level != Level.OFF && l.intValue() >= (k.level == null ? Level.INFO : k.level).intValue();
+    }
+    public void log(LogRecord r) {
+        if (!isLoggable(r.getLevel()) || (filter != null && !filter.isLoggable(r))) return;
+        for (Logger k = this; k != null; k = k.useParent ? k.parent : null) for (Handler h : k.getHandlers()) h.publish(r);
+    }
+    private void put(Level l, String m, Object[] p, Throwable t) { if (!isLoggable(l)) return; LogRecord r = new LogRecord(l, m); r.setLoggerName(name); r.setParameters(p); r.setThrown(t); log(r); }
+    public void log(Level l, String m) { put(l, m, null, null); }
+    public void log(Level l, Supplier<String> m) { if (isLoggable(l)) put(l, m.get(), null, null); }
+    public void log(Level l, String m, Object p) { put(l, m, new Object[] {p}, null); }
+    public void log(Level l, String m, Object[] p) { put(l, m, p, null); }
+    public void log(Level l, String m, Throwable t) { put(l, m, null, t); }
+    public void log(Level l, Throwable t, Supplier<String> m) { if (isLoggable(l)) put(l, m.get(), null, t); }
+    public void logp(Level l, String c, String n, String m) { put(l, m, null, null); }
+    public void logp(Level l, String c, String n, String m, Object p) { put(l, m, new Object[] {p}, null); }
+    public void logp(Level l, String c, String n, String m, Object[] p) { put(l, m, p, null); }
+    public void logp(Level l, String c, String n, String m, Throwable t) { put(l, m, null, t); }
+    public void entering(String c, String m) { put(Level.FINER, "ENTRY", null, null); }
+    public void exiting(String c, String m) { put(Level.FINER, "RETURN", null, null); }
+    public void throwing(String c, String m, Throwable t) { put(Level.FINER, "THROW", null, t); }
+    public void severe(String m) { log(Level.SEVERE, m); }
+    public void warning(String m) { log(Level.WARNING, m); }
+    public void info(String m) { log(Level.INFO, m); }
+    public void config(String m) { log(Level.CONFIG, m); }
+    public void fine(String m) { log(Level.FINE, m); }
+    public void finer(String m) { log(Level.FINER, m); }
+    public void finest(String m) { log(Level.FINEST, m); }
+    public void severe(Supplier<String> m) { log(Level.SEVERE, m); }
+    public void warning(Supplier<String> m) { log(Level.WARNING, m); }
+    public void info(Supplier<String> m) { log(Level.INFO, m); }
+    public void fine(Supplier<String> m) { log(Level.FINE, m); }
+}

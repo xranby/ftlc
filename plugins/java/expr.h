@@ -78,6 +78,17 @@ struct Gen : World {
     vector<Fld*> static_work;
     std::map<T*, string> tests, arrays;
     std::set<Meth*> factories;
+    // A module is made for a program that runs already: what that has is not made again, but asked for by its name.
+    struct Base {
+        bool on = false;
+        std::unordered_set<string> names;             // functions, fields and initializers, as they are called in C++
+        std::unordered_map<string, int> ids, virts;   // classes and arrays, and methods that are called virtually, by number
+        int next = 10, next_virt = 0;
+        bool has(const string& n) const { return on && names.contains(n); }
+    } base;
+    bool open = false;                 // classes may come later
+    vector<Meth*> imported;
+    vector<Fld*> imported_statics;
     bool user_src(Cls* c) { return c->src && c->src->user; }
     void use(Cls* c) {
         if (c->used || dry) return;
@@ -92,11 +103,16 @@ struct Gen : World {
         m->reached = true;
         if (at_meth) why[m] = at_meth;
         use(m->cls);
+        if (base.has(m->c)) { imported.push_back(m); return; }
         work.push_back(m);
     }
     Meth* impl(Cls* c, Meth* m) {
         Meth* r = implementation(c, m);
-        if (c->lambda && (!r || r->is(Abstract))) return c->ctors[0];
+        if (c->lambda && (!r || r->is(Abstract))) {
+            if (c->ctors.empty()) return nullptr;
+            if (Meth* q = c->ctors[0]; !q->resolved) { sig(m), q->ps = m->ps, q->ret = m->ret, q->resolved = true; }  // (one of the program's)
+            return c->ctors[0];
+        }
         return r;
     }
     void make(Cls* c) {
@@ -106,7 +122,9 @@ struct Gen : World {
         made_list.push_back(c);
         for (Meth* m : virt_list) if (is_a(c, m->cls)) if (Meth* r = impl(c, m)) reach(r);
     }
+    virtual void note_virtual(Meth*) {}
     void virt(Meth* m) {
+        if (base.on && !dry) note_virtual(m);
         if (m->virt || dry) return;
         m->virt = true;
         use(m->cls);
@@ -140,6 +158,7 @@ struct Gen : World {
         if (f->used || dry) return;
         f->used = true;
         field_t(f);
+        if (base.has(f->c)) { use(f->cls), imported_statics.push_back(f), f->c = "(*h_" + f->c + ")", want_init(f->cls); return; }
         static_work.push_back(f);
         want_init(f->cls);
     }
@@ -475,7 +494,7 @@ struct Gen : World {
         }
         X x;
         if (T* t = type_named(n->s, sc, cls)) { x.kind = 't', x.t = t; return x; }
-        if (Cls* g = global_type(n->s, cls->src)) { x.kind = 't', x.t = mk('L', g); return x; }
+        if (Cls* g = global_type(n->s, cls->src)) { may_use(cls->src, g, n->pos); x.kind = 't', x.t = mk('L', g); return x; }
         x.kind = 'p', x.pkg = n->s;
         return x;
     }
@@ -490,7 +509,7 @@ struct Gen : World {
             X l = ex(n->l);
             if (l.kind == 'p') {
                 X x;
-                if (Cls* c = find(l.pkg + "." + n->s)) { x.kind = 't', x.t = mk('L', c); return x; }
+                if (Cls* c = find(l.pkg + "." + n->s)) { may_use(cls->src, c, n->pos); x.kind = 't', x.t = mk('L', c); return x; }
                 x.kind = 'p', x.pkg = l.pkg + "." + n->s;
                 return x;
             }

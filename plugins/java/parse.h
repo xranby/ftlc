@@ -1,5 +1,5 @@
 // MIT License, see LICENSE
-// Reads Java source (Java 25, without modules and annotations' meaning) into a tree.
+// Reads Java source (Java 25, without annotations' meaning) into a tree.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -20,7 +20,9 @@ using std::string;
 using std::vector;
 using Ustr = std::u16string;
 
+struct Module;
 struct Source {
+    Module* mod = nullptr;  // the module it is of
     string path, text, pkg;
     bool user = false, main = false;
     vector<std::pair<string, bool>> imports, static_imports;  // the name, and whether it ends in .*
@@ -43,9 +45,11 @@ enum class K : uint8_t {
 enum Mod : uint32_t {
     Static = 1, Final = 2, Abstract = 4, Native = 8, Default = 16, Private = 32, Public = 64, Protected = 128,
     Varargs = 256, Arrow = 512, Diamond = 1024, HasDefault = 2048, Volatile = 4096, EnumConst = 8192, Sync_ = 16384,
-    Parens = 32768, BlockBody = 65536, Synthetic = 131072, Compact = 262144
+    Parens = 32768, BlockBody = 65536, Synthetic = 131072, Compact = 262144, Bridge = 524288
 };
 struct ClassDecl;
+struct ClassFile;
+struct BinCode;
 struct N {
     K k;
     char lit = 0;  // i l f d c s z n
@@ -72,6 +76,8 @@ struct MethodDecl {
     N* body = nullptr;
     uint32_t mods = 0;
     int pos = 0;
+    string desc;                    // of a class file: its parameters and result,
+    const BinCode* code = nullptr;  // and its instructions
 };
 struct Member {
     enum Kind : uint8_t { Field, Method, Ctor, Init, Class } kind;
@@ -93,6 +99,7 @@ struct ClassDecl {
     vector<string> consts;  // of an enum
     int pos = 0;
     Source* src = nullptr;
+    const ClassFile* bin = nullptr;  // if it is from a class file
 };
 
 struct Tok {
@@ -1094,7 +1101,7 @@ struct Parser {
             if (accept(";")) continue;
             if (accept("import")) {
                 bool st = accept("static"), star;
-                if (is("module")) { while (!accept(";")) ++p; src->imports.push_back({"java.util", true}), src->imports.push_back({"java.util.function", true}), src->imports.push_back({"java.util.stream", true}); continue; }
+                if (is("module")) { ++p; bool star; src->imports.push_back({"module " + dotted(star), true}); accept(";"); continue; }
                 string s = dotted(star);
                 expect(";");
                 (st ? src->static_imports : src->imports).push_back({s, star});
