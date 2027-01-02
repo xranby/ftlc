@@ -141,7 +141,7 @@ hatched. Like every file a plugin writes, it goes in `<output>.out/` (`example.o
 
 ## java: Java programs, compiled ahead of time
 
-`ftlc-plugins Main.java -o main` makes a program of a Java one: a static executable that needs no JVM, and no `javac` to
+This plugin is FTLC AOT for OpenJDK. `ftlc-plugins Main.java -o main` makes a program of a Java one: a static executable that needs no JVM, and no `javac` to
 build. `__import("Main.java");` in a C++ file does the same. The plugin reads Java 25 source, finds what `main` reaches,
 and writes that, and only that, as C++; FTLC compiles and optimizes the whole of it. "Hello" is an executable of 53 KB.
 
