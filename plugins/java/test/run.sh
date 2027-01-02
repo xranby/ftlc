@@ -54,4 +54,21 @@ if [ -z "$RUN" ] && [ "$(uname -m)" = x86_64 ]; then
         if cmp -s "$dir/hub.txt" "$here/Hub.txt"; then echo "open: ok"; else echo "open: differs"; diff "$dir/hub.txt" "$here/Hub.txt" | head -8; bad=1; fi
     else echo "open: does not compile"; bad=1; fi
 fi
+# In the place of a JVM: the JDK's own java with our libjvm.so, at the first start, which compiles, and at the next, which has it
+java=${JAVA_HOME:+$JAVA_HOME/bin/java}
+if [ -z "$RUN" ] && [ "$javac" ] && [ -x "$java" ] && [ "$(uname -m)" = x86_64 ]; then
+    here=$(cd "$(dirname "$0")" && pwd)
+    if FTLC_PLUGINS=$ftlc sh "$here/../jvm/build.sh" "$dir/jvm" > "$dir/jvm.log" 2>&1; then
+        for f in "$here"/*.java; do
+            n=$(basename "$f" .java)
+            [ -f "${f%.java}.c" ] && continue
+            main=$n && [ -f "$dir/$n.d/$n.class" ] || main=$(basename "$(ls "$dir/$n.d"/*.class | head -1)" .class)
+            for start in first next; do
+                (unset FTLC_JAVA_PATH; FTLC_JVM_CACHE=$dir/cache "$java" -XXaltjvm="$dir/jvm" -cp "$dir/$n.d" "$main" > "$dir/$n.said" 2>&1; echo "rc=$?" >> "$dir/$n.said")
+                grep -v '^ftlc-jvm: compiling' "$dir/$n.said" > "$dir/$n.jvm"
+                if cmp -s "$dir/$n.jvm" "$here/$n.txt"; then echo "$n in the place of a JVM, $start start: ok"; else echo "$n in the place of a JVM, $start start: differs"; diff "$dir/$n.jvm" "$here/$n.txt" | head -8; bad=1; fi
+            done
+        done
+    else echo "the libjvm.so does not compile"; cat "$dir/jvm.log"; bad=1; fi
+fi
 exit $bad

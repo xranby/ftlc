@@ -1223,7 +1223,11 @@ static O* N_java_lang_Class_resource0(O* n) {
     return nullptr;
 }
 
-static bool N_java_lang_Class_sub0(int32_t a, int32_t b) { O o{a, 0}; return is_kind(&o, b); }
+static bool N_java_lang_Class_sub0(int32_t a, int32_t b) {  // (is_kind knows of those that there are objects of)
+    for (int k = a; k; k = kinfo[k].super) if (k == b) return true;
+    O o{a, 0};
+    return is_kind(&o, b);
+}
 static O* N_java_lang_System_cpu() { return jstr(java_cpu); }
 
 #IF wasm#
@@ -1422,6 +1426,19 @@ static O* rt_args(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) ad<O*>(a)[i - 1] = jstr(argv[i]);
     return a;
 }
+#IF wasm#
+#ELSE#
+static void rt_learn(const std::string& name) {  // for a virtual machine, which has it in the program the next time
+    if (const char* e = getenv("FTLC_JAVA_LEARN")) if (const int f = open(e, 02101, 0600); f >= 0) { const std::string s = name + "\n"; (void)!write(f, s.data(), s.size()); close(f); }
+}
+#END#
+static void N_java_lang_Class_learn0(O* s) {
+    (void)s;
+#IF wasm#
+#ELSE#
+    rt_learn(utf8(s));
+#END#
+}
 #IF open#
 // ---- modules: classes that were not there when the program was compiled. ftlc's java plugin makes a library of them for it.
 static std::unordered_map<std::string, void*>& rt_names() { static std::unordered_map<std::string, void*> m; return m; }
@@ -1455,7 +1472,6 @@ static void rt_text(const char* s) { rt_state() += s; }
 static void rt_init_begin(Init* i, int* mine) { while (i->by && i->by != cur) block(1000000); if (!i->by && !i->done) i->by = cur, *mine = 1; }
 static void rt_init_end(Init* i) { i->done = true, i->by = nullptr; }
 static void rt_exports();
-extern const char* const program_state;
 extern const KI kinfo0[];
 extern const FI field_table0[];
 extern const MI method_table0[];
@@ -1468,14 +1484,19 @@ static void rt_open() {
 }
 static std::string rt_option(const char* name) {  // -Dname=... of JAVA_OPTIONS
     const char* o = getenv("JAVA_OPTIONS");
-    const std::string s = o ? " " + std::string(o) : "", key = std::string(" -D") + name + "=";
+    // One on each line, or with spaces between them
+    std::string s = o ? o : "";
+    const char end = s.find('\n') != std::string::npos ? '\n' : ' ';
+    s = end + s;
+    const std::string key = end + std::string("-D") + name + "=";
     const size_t i = s.find(key);
-    return i == std::string::npos ? "" : s.substr(i + key.size(), s.find(' ', i + key.size()) - i - key.size());
+    return i == std::string::npos ? "" : s.substr(i + key.size(), s.find(end, i + key.size()) - i - key.size());
 }
 static std::string rt_class_path() { std::string p = rt_option("java.class.path"); if (const char* e = getenv("CLASSPATH"); p.empty() && e) p = e; return p.empty() ? "." : p; }
 static const RI* rt_resource(const char* n) { for (const RI* r = resource_table; r->name; ++r) if (strcmp(r->name, n) == 0) return r; return nullptr; }
 static int rt_load(const std::string& name, const std::string& where) {
-    if (rt_names().empty()) rt_exports(), rt_state() = program_state;
+    if (rt_names().empty()) rt_exports(), rt_state() = std::string(rt_resource("META-INF/ftlc/state")->data, size_t(rt_resource("META-INF/ftlc/state")->size));
+    rt_learn(name);
     char dir[] = "/tmp/ftlc-java-XXXXXX";
     if (!mkdtemp(dir)) return 0;
     const std::string d = dir, in = d + "/module.javamodule", so = d + "/" + name + ".so", log = d + "/log";
@@ -1525,7 +1546,13 @@ static int rt_load(const std::string& name, const std::string& where) {
 }
 static int32_t N_java_lang_Class_load0(O* n, O* path) { return rt_load(utf8(nn(n)), path ? utf8(path) : ""); }
 #ELSE#
-static int32_t N_java_lang_Class_load0(O*, O*) { return 0; }
+static int32_t N_java_lang_Class_load0(O* n, O*) {
+#IF wasm#
+#ELSE#
+    rt_learn(utf8(nn(n)));
+#END#
+    return 0;
+}
 #END#
 static void rt_end() { M_java_lang_System_flush(); writer(1).flush(); }
 )RT";
