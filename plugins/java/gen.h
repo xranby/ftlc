@@ -370,7 +370,7 @@ struct Code : Gen {
             l->ty = type_node(mk('L', cls), nullptr), q->l = type_ref(mk('L', m->cls), nullptr), q->c = {l};
             return ex(q);
         }
-        if (args.empty() && !user_src(m->cls) && (m->is(Final | Private | Static) || m->cls->mods & Final) && m->d->body && m->d->body->c.size() == 1
+        if (args.empty() && !user_src(m->cls) && !m->cls->d->bin && (m->is(Final | Private | Static) || m->cls->mods & Final) && m->d->body && m->d->body->c.size() == 1
             && m->d->body->c[0]->k == K::Return && m->d->body->c[0]->l && m->d->body->c[0]->l->k == K::Lit && m->d->body->c[0]->l->lit != 'n' && (!recv || !(recv->fx & (WL | WH))))
             return conv(lit(m->d->body->c[0]->l), m->ret);
         bool open = false;
@@ -543,6 +543,11 @@ struct Code : Gen {
         if (!c->iface) {
             vector<Meth*> cs;
             for (Meth* m : c->ctors) if (!m->is(Private) || top(c) == top(cls)) cs.push_back(m);
+            if (c->d->bin && c->outer && !(c->mods & Static)) {  // (the object around it is its first argument)
+                N* q = new N(*n);
+                q->c.insert(q->c.begin(), n->l ? n->l : node(K::Name, n, "this")), q->l = nullptr;
+                n = q;
+            }
             r = resolve(n, cs, diamond ? self_t(c) : t, n->c, want, {}, "new " + c->simple, diamond ? self_t(c) : nullptr);
             if (diamond) t = r.ret;
         } else if (diamond) t = want && !has_infer(want) && want->k == 'L' ? (want->c == c ? want : as_super(want, c) ? as_super(want, c) : mk('L', c)) : mk('L', c);

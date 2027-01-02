@@ -150,7 +150,8 @@ export FTLC_JAVA_PATH=~/jdk/src/java.base/share/classes   # OpenJDK's source, fo
 ./ftlc-plugins -O3 plugins/java/example.java -o example && ./example
 ```
 
-`FTLC_JAVA_PATH` has directories with Java source, separated by `:`. The program's own other classes are found from its
+`FTLC_JAVA_PATH` has directories with Java source or class files, and jar, zip and jmod files with either, separated by `:`. Without it
+and with `JAVA_HOME`, OpenJDK's library is taken from that JDK's `jmods/java.base.jmod`. The program's own other classes are found from its
 package. `java.lang` and what else OpenJDK does inside its JVM is in `plugins/java/library.java`; collections, streams,
 regular expressions, `java.time`, `BigInteger` and the like are compiled from OpenJDK's own source. Errors are FTLC's, at
 the line and column of the Java file.
@@ -160,7 +161,7 @@ resources, and compact source files; exceptions for null, array bounds, casts an
 locks and `java.util.concurrent`; files, processes, time zones; native methods of libraries loaded with `System.load`, by
 the JNI; `java.lang.foreign` for calls of C functions. It is enough for OpenJFX and its applications.
 
-What does not: stack traces (an exception prints its name, message and causes), serialization, class loading, sockets,
+What does not: stack traces (an exception prints its name, message and causes), serialization, sockets,
 text from right to left, and `assert` (as with `java` by itself). Endless recursion ends with a crash, not a
 `StackOverflowError`. Threads take turns: one runs Java at a time. A method of OpenJDK's library that asks for something
 that is not here throws an `UnsupportedOperationException` that says what, if the program gets there;
@@ -185,6 +186,50 @@ separated by `:`, whose `Java_...` functions are then called directly. `System.l
 FTLC_JAVA_NATIVE=natives.c ./ftlc-plugins -I$JAVA_HOME/include -I$JAVA_HOME/include/linux \
     -include plugins/java/ftlc_jni.h natives.c Main.java -o main
 ```
+
+### Class files and jars
+
+A program need not be source: `ftlc-plugins app.jar -o app` and `ftlc-plugins Main.class -o app` compile what `javac`, or another compiler for
+the JVM, has made of it. The class with `main` is what the jar says, or what `FTLC_JAVA_MAIN` names; other files in the jar are there for
+`getResource`, and jars of its `Class-Path` are found beside it. Source and class files mix: a program in source can use a library that there
+is only as a jar.
+
+```sh
+FTLC_JAVA_PATH=guava.jar:$JAVA_HOME/jmods/java.base.jmod ./ftlc-plugins -O2 Main.java -o main
+```
+
+Lambdas, strings joined by `invokedynamic`, records and switches over patterns are known. What other languages for the JVM have their own
+bootstrap methods for is not: it throws when the program gets there, as do method handles as constants. `jsr`, from before Java 6, is refused.
+
+### Modules
+
+If the program's directory or jar has a `module-info`, as source or as a class file, it is a module, and others are found in `FTLC_JAVA_PATH`: modular
+jars, a module's directory, or a directory of them, as `javac` takes and makes it. What is required has to be there, and source may only
+use packages that are exported to it by modules that it reads. Modules that provide a service which another one uses are part of the program,
+too. `import module`, `Class.getModule`, `ModuleDescriptor` and `ModuleLayer.boot` know them. Modules of the JDK are taken to be there, and
+reflection is not kept from packages that are not open.
+
+`ServiceLoader` finds what modules provide, and what `META-INF/services` of the directories and jars lists. The providers of a service that the program
+loads are compiled into it.
+
+### Classes that come while it runs
+
+With `FTLC_JAVA_OPEN=1` a program stays open for classes that it was not compiled with. `Class.forName`, `URLClassLoader` and
+reflection then look for a class on the class path of the running program, `CLASSPATH` or `-Djava.class.path=` in `JAVA_OPTIONS`, as jars, class
+files or source. The program starts ftlc, which compiles the class, and all that it needs and the program does not have, to a shared
+library, and loads that. It can implement the program's interfaces, extend its classes, and be used by other classes that come later.
+
+```sh
+FTLC_JAVA_OPEN=1 ./ftlc-plugins -O2 -fdlopen Main.java -o main
+CLASSPATH=plugins.jar FTLC_JAVA_COMPILER=$PWD/ftlc-plugins ./main       # without the variable: ftlc-plugins on the PATH
+```
+
+`FTLC_JAVA_OPEN=all` puts the compiler into the program, and the archives of `FTLC_JAVA_PATH`: it needs neither at run time then, and is some
+50 MB larger. The classes the program was made of have to be where they were, unless they are in such an archive.
+
+A first class takes some tenths of a second, as it is compiled then and there; `FTLC_JAVA_LEVEL` has another level than `-O2`, and `FTLC_JAVA_KEEP=1` keeps
+what was made, and says where. All members of the program's own classes stay in it. Classes are not unloaded, and have one name space: two class loaders
+cannot have different classes of one name. Linux only.
 
 ### In a web page
 

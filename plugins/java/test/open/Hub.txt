@@ -1,0 +1,17 @@
+hub heard one java.lang.String
+local heard 1 one java.lang.String
+hi x.hi x. 1
+hi 2.hi 2.good day 2;good day 2;bee2bee2 2 Box[n=5, s=b5]2
+hub heard one p.Two
+local heard 2 one p.Two
+two heard one p.Two
+hi x.hi x.good day x;good day x;beexbeex 3
+{one=1}
+9.5 jar InJar7 true
+target java.lang.IllegalStateException: as planned
+Box[n=299999, s=b0] p.One$Box
+true
+A class p.Two$Kind 0
+B class p.Two$Kind$1 0
+[4, 16]
+rc=0

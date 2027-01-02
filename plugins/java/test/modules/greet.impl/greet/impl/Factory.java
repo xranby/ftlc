@@ -1,0 +1,1 @@
+package greet.impl; import greet.api.Greeter; public class Factory { public static Greeter provider() { return new Greeter() { public String greet(String n) { return "Good day, " + n; } public int rank() { return 5; } }; } }
