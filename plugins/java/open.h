@@ -27,7 +27,7 @@
     }
     // An address that the other side can call: in a library each is, in a program it has to be asked for. (ftlc's builtin does not
     // prepare a thread that is new to a library.)
-    string callable(const string& f) { return base.on ? f : "__builtin_ftl_callback(" + f + ")"; }
+    string callable(const string& f) { return base.on || shared ? f : "__builtin_ftl_callback(" + f + ")"; }
     struct Sign { string ps, as; };
     Sign sign(Meth* m, bool self) {
         Sign s;
@@ -138,8 +138,13 @@
         string state;
         for (const string& h : state_head) state += h + "\n";
         state += state_of(order, arr_ids, names, int(by_id.size()));
+        resources.push_back({"META-INF/ftlc/state", state});  // (it may be megabytes: as a literal in pieces ftlc would copy it again and again)
         // (by code: only there is a function's address one that others can call)
-        return o + "static void rt_exports(){" + rows + "}\nconst char* const program_state=" + text_literal(state) + ";\n";
+        if (shared) {  // In a library an address is one that others can call: thousands of them are better in a table than in a function.
+            for (const auto& [from, to] : {std::pair<string, string>{"rt_name(", "{"}, {");", "},"}}) for (size_t i = 0; (i = rows.find(from, i)) != string::npos; i += to.size()) rows.replace(i, from.size(), to);
+            o += "static const struct{const char*n;void*p;}rt_rows[]={" + rows + "};\n", rows = "for(const auto&r:rt_rows)rt_name(r.n,r.p);";
+        }
+        return o + "static void rt_exports(){" + rows + "}\n";
     }
 
     // ---- a module

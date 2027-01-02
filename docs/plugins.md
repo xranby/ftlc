@@ -231,6 +231,28 @@ A first class takes some tenths of a second, as it is compiled then and there; `
 what was made, and says where. All members of the program's own classes stay in it. Classes are not unloaded, and have one name space: two class loaders
 cannot have different classes of one name. Linux only.
 
+### In the place of a JVM
+
+`plugins/java/jvm` is a `libjvm.so` for the `java` command of any JDK 25, in the place of HotSpot's. It is made by ftlc, and has nothing
+of HotSpot in it:
+
+```sh
+sh plugins/build.sh java && mv ftlc-plugins build/bin/ && sh plugins/java/jvm/build.sh      # build/jvm/libjvm.so, with the compiler beside it
+java -XXaltjvm=$PWD/build/jvm -cp app.jar:classes Main                                       # also: -jar app.jar, or Main.java
+```
+
+It does not interpret. At the first start it compiles the application, with all that it uses of the JDK's `java.base`, to a library in
+`~/.cache/ftlc-jvm` (`FTLC_JVM_CACHE` names another directory), and says so. The next start has nothing to compile: a small program is there
+in some milliseconds. Should a class, a jar, the JDK or the compiler change, that is another library; the old ones can be deleted at any time.
+
+Classes that a program only finds by name as it runs are compiled then, as described above, and are in its library from the next start on.
+An application with more than 8000 methods, such as one with OpenJFX, is not kept open, which would take ftlc minutes: what it asks for in vain
+is noted, and is there when it is started again. A jar may say in `META-INF/ftlc/library.java` what it finds by name, or a file that
+`FTLC_JAVA_LIBRARY` names.
+
+`-D`, `-Xmx`, `-cp`, `-p`, `-m` and `-jar` are for it; other options of HotSpot are ignored. It has no debugger, no agents, no list of
+callers and no class data of other JVMs, its threads run Java one at a time, and only the `java` command can create it, not another program by the JNI.
+
 ### In a web page
 
 An ftlc for wasm32-wasi that was built with the plugin makes a WebAssembly module of a Java program, its garbage collector

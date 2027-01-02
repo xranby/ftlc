@@ -382,6 +382,8 @@ struct Program : ByteCode {
             want_init(c);
             if (!main_static) { need_ctors(c); make(c); reach(c->ctors[0]), factories.insert(c->ctors[0]); }
         }
+        // To keep a large program open takes ftlc minutes. A virtual machine has it closed: it notes what came by name for the next start.
+        if (open && shared) { settle(); if (reached_list.size() > 8000) open = false; }
         if (open) open_up();
         settle();
         return failures.empty() ? output() : string();
@@ -543,7 +545,8 @@ struct Program : ByteCode {
         o += tables_out();
         if (open) o += exports_out(order, arr_ids);
         o += "const RI resource_table[]={#RESOURCES#{nullptr,nullptr,0}};\n";
-        o += "int main(int argc,char**argv){rt_start(argc,argv);int rc=0;try{" + string(main_->cls->inited ? "ci_" + main_->cls->c + "();" : "");
+        // A library for a virtual machine, see jvm/jvm.cpp, is asked for main by another name.
+        o += string(shared ? "extern \"C\" __attribute__((visibility(\"default\"))) int ftlc_java_main" : "int main") + "(int argc,char**argv){rt_start(argc,argv);int rc=0;try{" + string(main_->cls->inited ? "ci_" + main_->cls->c + "();" : "");
         string self_ = main_static ? "" : "K_" + main_->cls->ctors[0]->c + "()";
         o += main_->c + "(" + self_ + (main_args ? string(main_static ? "" : ",") + "rt_args(argc,argv)" : "") + ");";
         o += "}catch(Ex& e){rc=1;try{M_java_lang_Throwable_uncaught(e.o);}catch(Ex&){}}M_java_lang_Thread_finish();rt_end();return rc;}\n";

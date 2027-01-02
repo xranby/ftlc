@@ -87,6 +87,7 @@ struct Gen : World {
         bool has(const string& n) const { return on && names.contains(n); }
     } base;
     bool open = false;                 // classes may come later
+    bool shared = false;               // a library, which a virtual machine loads and runs
     vector<Meth*> imported;
     vector<Fld*> imported_statics;
     bool user_src(Cls* c) { return c->src && c->src->user; }

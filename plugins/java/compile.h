@@ -81,6 +81,12 @@ inline Result compile(const string& path, const string& text, const string& extr
                 for (size_t k = t.find("Java_"); k != string::npos;) { size_t q = k; while (q < t.size() && (isalnum((unsigned char)t[q]) || t[q] == '_')) ++q; p->natives.insert(t.substr(k, q - k)); k = t.find("Java_", q); }
             i = e + 1;
         }
+        // A jar may say itself what it finds by name, and have classes for this.
+        for (size_t i = 0; i < extra.size();) {
+            const size_t e = std::min(extra.find(':', i), extra.size());
+            if (string q = extra.substr(i, e - i), t; Archive::is(q) && p->fetch(q, "META-INF/ftlc/library.java", t)) libs.insert(libs.end() - 1, Library(t));
+            i = e + 1;
+        }
         for (const Library& l : libs)
             for (const vector<string>& w : l.blocking) for (size_t i = 1; i < w.size(); ++i) p->blocking.insert({w[0], w[i]});
         p->at_src = s;
@@ -94,6 +100,7 @@ inline Result compile(const string& path, const string& text, const string& extr
         }
         string main_class;  // of a jar or a class file: a/b/C
         p->open = !wasm && !module && getenv("FTLC_JAVA_OPEN");
+        p->shared = !wasm && !module && getenv("FTLC_JAVA_SHARED");
         if (module) {
             p->roots = {"/-"};
             std::stringstream ls(text);

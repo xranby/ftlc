@@ -1156,6 +1156,7 @@ public final class Class<T> implements java.io.Serializable {
         if (ps != null) for (Class<?> p : ps) b.append(p.descriptorString());
         int k = method0(num, n, b.toString());
         if (k < 0 && !isArray() && !isPrimitive() && load0(getName(), null) != 0) k = method0(num, n, b.toString());
+        if (k < 0) learn0(getName() + " " + n);
         if (k < 0) throw new NoSuchMethodException(getName() + "." + n + "(" + b + ")");
         return k;
     }
@@ -1169,6 +1170,7 @@ public final class Class<T> implements java.io.Serializable {
     public <U> Class<? extends U> asSubclass(Class<U> c) { return (Class<? extends U>) this; }
     public boolean isAssignableFrom(Class<?> c) { if (c == this) return true; if (isPrimitive() || c.isPrimitive()) return false; return sub0(c.num, num); }
     private static native boolean sub0(int a, int b);
+    private static native void learn0(String s);
     public java.lang.reflect.Constructor<?>[] getConstructors() { java.util.ArrayList<java.lang.reflect.Constructor<?>> l = new java.util.ArrayList<>(); for (int k = 0, n = methods0(); k < n; k++) if (methodClass0(k) == num && methodName0(k).equals("<init>")) l.add(AotReflect.constructor(k, this)); return l.toArray(new java.lang.reflect.Constructor<?>[0]); }
     private static native int methods0();
     public Class<?>[] getInterfaces() { return new Class<?>[0]; }
@@ -1288,8 +1290,8 @@ public final class System {
     public static java.util.Properties getProperties() {
         if (props == null) {
             props = new java.util.Properties();
-            String all = getenv("JAVA_OPTIONS");  // such as -Da=b -Dc
-            if (all != null) for (String s : all.trim().split(" ")) if (s.startsWith("-D")) define(s);
+            String all = getenv("JAVA_OPTIONS");  // such as -Da=b -Dc, or one on each line
+            if (all != null) for (String s : all.indexOf('\n') >= 0 ? all.split("\n") : all.trim().split(" ")) if (s.startsWith("-D")) define(s);
         }
         return props;
     }
